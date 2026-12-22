@@ -359,9 +359,26 @@ class Q:
         return out
 
     def cancel(self, why=""):
-        out = self.send("ask chongxu about cancel", wait=4.0, quiet=0.8)
+        # Always stand in 十方堂 first, otherwise 冲虚道长 answers nothing
+        # ("这里没有这个人。") and the quest stays unfinished.
+        if self.where() != "十方堂":
+            self.to_shifang()
+        out = ""
+        for attempt in range(3):
+            out = self.send("ask chongxu about cancel", wait=4.0, quiet=0.8)
+            if "这里没有这个人" in out:
+                self.to_shifang()
+                continue
+            if "说话太快" in out and "取消" not in out:
+                time.sleep(2.5)
+                more = self.bot.wait_output(3.0)
+                out += more
+                if "取消" in more:
+                    break
+                continue
+            break
         self.stats["cancel"] += 1
-        log(f"cancel ({why}): {clean(out).strip()[-80:]}")
+        log(f"cancel ({why}): {' '.join(clean(out).split())[-100:]}")
         time.sleep(2.2)
         return out
 
@@ -576,39 +593,353 @@ class Q:
                 self.mv("up")
         return False
 
+    # ---------- 诵经 / 还书 ----------
+    # Routes from 十方堂 to safe, mapped temple rooms where chanting is allowed.
+    # Each step is (direction, expected room name) and is verified by mv().
+    SAFE_CHANT_PLACES = {
+        "十方堂": [],
+        "紫霄殿": [("n", "紫霄殿")],
+        "左配殿": [("n", "紫霄殿"), ("w", "左配殿")],
+        "右配殿": [("n", "紫霄殿"), ("e", "右配殿")],
+        "后堂": [("n", "紫霄殿"), ("n", "后堂")],
+        "膳房": [("n", "紫霄殿"), ("n", "后堂"), ("e", "膳房")],
+        "前院": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院")],
+        "龟泉": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("e", "龟泉")],
+        "后院": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院")],
+        "西廊": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("w", "西廊")],
+        "东厢走廊": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("e", "东厢走廊")],
+        "武器室": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("e", "东厢走廊"), ("n", "武器室")],
+        "茶室": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("e", "东厢走廊"), ("s", "茶室")],
+        "俞岱岩住处": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("e", "东厢走廊"), ("e", "俞岱岩")],
+        "丹房": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("e", "东厢走廊"), ("e", "俞岱岩"), ("s", "丹房")],
+        "小校场": [("e", "小校场")],
+    }
+    BOOK_RE = re.compile(r"([^\s│()]+?)\((Zhuang zi|Jing|Dao de jing|Daojing)\)", re.I)
+
+    @staticmethod
+    def cn_num(s):
+        digits = {"零": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+                  "六": 6, "七": 7, "八": 8, "九": 9, "两": 2}
+        if s.isdigit():
+            return int(s)
+        total, cur = 0, 0
+        for ch in s:
+            if ch in digits:
+                cur = digits[ch]
+            elif ch == "十":
+                total += (cur or 1) * 10
+                cur = 0
+            elif ch == "百":
+                total += (cur or 1) * 100
+                cur = 0
+        return total + cur
+
+    def inventory(self):
+        out = self.send("i", wait=3.0, quiet=0.8)
+        if "携带" not in out:
+            out += self.bot.wait_output(3.0)
+        return clean(out)
+
+    def held_books(self):
+        """Return [(book name, id)] of scripture books currently carried."""
+        inv = self.inventory()
+        found = []
+        for name, bid in self.BOOK_RE.findall(inv):
+            if "宝典" in name:
+                continue
+            found.append((name.strip(), bid.lower()))
+        return found
+
+    def at_library(self):
+        r, ex, tail = self.look()
+        return r == "复真观二层" and "知客道长" in tail
+
+    def ensure_library(self):
+        if self.at_library():
+            return True
+        r = self.where()
+        if r in ("复真观三层", "复真观四层"):
+            while self.where() in ("复真观三层", "复真观四层"):
+                self.mv("down")
+            return self.at_library()
+        if r == "复真观":
+            self.mv("up", "复真观二层")
+            return self.at_library()
+        return self.go_library()
+
+    def return_books(self):
+        """Return every borrowed scripture book to 知客道长 (give <id> to zhike).
+
+        Verified in game: 'give zhuang zi to zhike' -> '你归还了借走的道教典籍「…」。'
+        Returns True when no scripture book is left in the inventory.
+        """
+        books = self.held_books()
+        if not books:
+            return True
+        if not self.ensure_library():
+            log(f"return_books: cannot reach 复真观二层 (at {self.room}); holding {books}")
+            return False
+        for attempt in range(3):
+            books = self.held_books()
+            if not books:
+                return True
+            for name, bid in books:
+                out = self.send(f"give {bid} to zhike", wait=3.0, quiet=0.8)
+                log(f"return {name}: {' '.join(clean(out).split())[:120]}")
+                time.sleep(1.0)
+        left = self.held_books()
+        if left:
+            log(f"return_books: still holding {left}")
+        return not left
+
+    def register_lost_book(self):
+        """Ask 知客道长 to register a lost book ('ask zhike about 遗失').
+
+        Returns 'ok' if the registration went through, 'contribution' if the NPC
+        demands more sect contribution, otherwise 'unknown'.
+        """
+        if not self.ensure_library():
+            return "unknown"
+        out = self.send("ask zhike about 遗失", wait=3.5, quiet=0.8)
+        c = " ".join(clean(out).split())
+        log(f"lost-book registration: {c[:160]}")
+        if "更多贡献" in c:
+            return "contribution"
+        if "这里没有这个人" in c:
+            return "unknown"
+        if re.search(r"登记了|已经登记|可以再借|注销|销了", c):
+            return "ok"
+        return "unknown"
+
+    def read_page(self, n):
+        """Run 'page N' and parse the page.
+
+        Page layout (from session.log):
+            庄子·杂篇·庚桑楚(4)
+            ====...====
+            ==      <text>      ==
+            ====...====
+            庄子·杂篇「上卷」            第四页/总一百八十五页
+        Returns dict(chapter, section, page, total, text) or None.
+        """
+        for attempt in range(4):
+            out = self.send(f"page {n}", wait=3.5, quiet=0.8, until="诵经\\(chanting\\)")
+            if "诵经(chanting)" not in out:
+                out += self.bot.wait_output(3.0, until="诵经\\(chanting\\)")
+            c = clean(out)
+            if "正忙" in c and "诵经(chanting)" not in c:
+                time.sleep(2.0)
+                continue
+            lines = c.splitlines()
+            start = None
+            for i, l in enumerate(lines):
+                if re.match(r"^\s*={10,}\s*$", l):
+                    start = i
+                    break
+            if start is None or start == 0:
+                if attempt < 3:
+                    time.sleep(1.5)
+                    continue
+                return None
+            head = None
+            for j in range(start - 1, -1, -1):
+                if lines[j].strip():
+                    head = lines[j].strip()
+                    break
+            hm = re.match(r"^(.+?)\((\d+)\)\s*$", head or "")
+            body = []
+            end = None
+            for k in range(start + 1, len(lines)):
+                if re.match(r"^\s*={10,}\s*$", lines[k]):
+                    end = k
+                    break
+                body.append(lines[k])
+            if not hm or end is None:
+                return None
+            text = "".join(body).replace("=", "")
+            text = re.sub(r"\s+", "", text)
+            pm = re.search(r"第([零一二三四五六七八九十百两\d]+)页/总([零一二三四五六七八九十百两\d]+)页",
+                           "\n".join(lines[end + 1:end + 3]))
+            page = self.cn_num(pm.group(1)) if pm else n
+            total = self.cn_num(pm.group(2)) if pm else None
+            return {"chapter": hm.group(1), "section": int(hm.group(2)),
+                    "page": page, "total": total, "text": text}
+        return None
+
+    def book_chapters(self):
+        out = self.send("l zhuang zi", wait=3.0, quiet=0.8)
+        m = re.search(r"包含[^的]*的([^。]+)。", clean(out))
+        if not m:
+            return []
+        return [x.strip() for x in re.split(r"[、，,]", m.group(1)) if x.strip()]
+
+    def find_section(self, chapter, section):
+        """Locate the book page whose header is '<chapter>(<section>)' by binary search."""
+        first = self.read_page(1)
+        if not first or not first.get("total"):
+            log("songjing: cannot read page 1 of the book")
+            return None
+        chapters = self.book_chapters()
+        short = chapter.split("·")[-1]
+
+        def key(info):
+            ch = info["chapter"].split("·")[-1]
+            if chapters and ch in chapters and short in chapters:
+                ci, ti = chapters.index(ch), chapters.index(short)
+            elif ch == short:
+                ci = ti = 0
+            else:
+                # unknown order: fall back to name comparison only for equality
+                return None
+            return (ci, info["section"]), (ti, section)
+
+        cache = {1: first}
+        lo, hi = 1, first["total"]
+        probes = 0
+        while lo <= hi and probes < 16:
+            mid = (lo + hi) // 2
+            info = cache.get(mid) or self.read_page(mid)
+            probes += 1
+            if not info:
+                log(f"songjing: page {mid} unreadable")
+                return None
+            cache[mid] = info
+            if info["chapter"].split("·")[-1] == short and info["section"] == section:
+                return info
+            kk = key(info)
+            if kk is None:
+                break
+            if kk[0] < kk[1]:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        # Fallback: linear scan (bounded) in case chapter order was unknown.
+        for p in range(1, min(first["total"], 200) + 1):
+            info = cache.get(p) or self.read_page(p)
+            if info and info["chapter"].split("·")[-1] == short and info["section"] == section:
+                return info
+        log(f"songjing: section {chapter}({section}) not found in book")
+        return None
+
+    def go_chant_place(self, place):
+        steps = self.SAFE_CHANT_PLACES.get(place)
+        if steps is None:
+            return False
+        if not self.to_shifang():
+            return False
+        if self.where() != "十方堂":
+            return False
+        for d, exp in steps:
+            if not self.mv(d, exp):
+                return False
+        r = self.where()
+        return r == place or (place == "客房" and r in ("食物客房", "睡觉客房"))
+
+    def chant(self, page, text):
+        """Send 'chanting <page> <text>' and wait until chanting finishes."""
+        pos_before = None
+        out = self.send(f"chanting {page} {text}", wait=6.0, quiet=1.5)
+        buf = out
+        end = time.time() + max(60, len(text) * 2.0 + 30)
+        while time.time() < end:
+            chunk = self.bot.pull()
+            if chunk:
+                buf += chunk
+            c = clean(buf)
+            if re.search(r"诵经完毕|诵经完成|诵完|完成了诵经|诵读完毕|你站了起来|恍然|有所领悟|心领神会", c):
+                break
+            if re.search(r"什么？|没有这本书|不对|错误|不是这里|这里不是", c) and len(c) < 400:
+                break
+            # still chanting: busy replies arrive when probing; just wait
+            time.sleep(1.0)
+        time.sleep(2.0)
+        buf += self.bot.pull()
+        c = " ".join(clean(buf).split())
+        log(f"chanting {page}: {c[:120]} ... {c[-160:]}")
+        return buf
+
+    def songjing_abort(self, why):
+        """Return any borrowed book, go back to 十方堂 and cancel the quest."""
+        self.return_books()
+        self.to_shifang()
+        self.cancel(why)
+        return False
+
     def do_songjing(self, text):
         m = re.search(r"诵唱(\S+?)的(\S+?)\((\d+)\)", text)
         loc = re.search(r"要在(\S+?)熟读典籍", text)
         if not m:
+            self.to_shifang()
             self.cancel("songjing parse failed")
             return False
-        book, chapter, page = m.group(1), m.group(2), m.group(3)
+        book, chapter, section = m.group(1), m.group(2), int(m.group(3))
         place = loc.group(1) if loc else "?"
         st = self.bot.hpbrief()
-        exp = st.get("exp", 0)
-        log(f"songjing: book={book} chapter={chapter}({page}) place={place} exp={exp}")
-        if exp < 2000:
-            # check for a loose copy in the library
+        exp = st.get("exp", 0) or 0
+        log(f"songjing: book={book} chapter={chapter}({section}) place={place} exp={exp}")
+
+        held = self.held_books()
+        borrowed = any(name == book for name, _ in held)
+        if exp < 2000 and not borrowed:
             if self.go_library() and self.find_loose_book(book):
-                log("have book but chanting automation not ready; keeping quest")
-                self.to_shifang()
-                return False
-            self.to_shifang()
-            self.cancel("songjing: cannot borrow before exp 2000 and no loose copy")
-            return False
-        if not self.go_library():
-            self.to_shifang()
-            return False
-        out = self.send(f"jie {book}", wait=3.0)
-        log(f"jie: {clean(out).strip()[:120]}")
-        inv = self.send("i", wait=3.0)
-        if book not in inv:
-            self.to_shifang()
-            self.cancel("songjing: borrow failed")
-            return False
-        self.pending_songjing = (book, chapter, int(page), place)
-        log("songjing: borrowed book; chanting not automated yet")
+                borrowed = True
+            else:
+                return self.songjing_abort("songjing: cannot borrow before exp 2000 and no loose copy")
+
+        if not borrowed:
+            # Holding a different scripture book blocks borrowing: return it first.
+            if held:
+                log(f"songjing: holding other books {held}; returning first")
+                self.return_books()
+            if not self.ensure_library():
+                return self.songjing_abort("songjing: library route failed")
+            out = self.send(f"jie {book}", wait=3.0, quiet=0.8)
+            log(f"jie: {' '.join(clean(out).split())[:120]}")
+            if "先还上图书" in out:
+                if self.held_books():
+                    self.return_books()
+                    out = self.send(f"jie {book}", wait=3.0, quiet=0.8)
+                    log(f"jie retry: {' '.join(clean(out).split())[:120]}")
+                if "先还上图书" in out:
+                    reg = self.register_lost_book()
+                    if reg == "ok":
+                        out = self.send(f"jie {book}", wait=3.0, quiet=0.8)
+                        log(f"jie after registration: {' '.join(clean(out).split())[:120]}")
+                    if "先还上图书" in out:
+                        # Lost book not registered (needs more sect contribution):
+                        # cancel so 炼丹/阵法 can earn contribution meanwhile.
+                        return self.songjing_abort(f"songjing: lost book not registered ({reg})")
+            if "2000" in out:
+                return self.songjing_abort("songjing: borrow service locked")
+            borrowed = any(name == book for name, _ in self.held_books())
+            if not borrowed:
+                return self.songjing_abort("songjing: borrow failed")
+
+        if place not in self.SAFE_CHANT_PLACES:
+            log(f"songjing: place {place} is not a verified safe temple room; skipping quest")
+            return self.songjing_abort(f"songjing: unsafe/unmapped place {place}")
+
+        info = self.find_section(chapter, section)
+        if not info or not info.get("text"):
+            return self.songjing_abort("songjing: target page not found")
+        log(f"songjing: target {info['chapter']}({info['section']}) = book page {info['page']}, {len(info['text'])} chars")
+
+        if not self.go_chant_place(place):
+            return self.songjing_abort(f"songjing: route to {place} failed (at {self.room})")
+        # Avoid chanting (busy, cannot flee) if a hostile NPC is present.
+        r, ex, tail = self.look()
+        if re.search(r"土匪|强盗|蒙面人|山贼", tail or ""):
+            return self.songjing_abort(f"songjing: hostile NPC at {place}")
+        self.chant(info["page"], info["text"])
+
+        self.return_books()
         self.to_shifang()
+        o = self.turnin()
+        if "奖励" in o or "完成" in o:
+            self.stats["songjing"] += 1
+            return True
+        log("songjing: turn-in not accepted; cancelling")
+        self.cancel("songjing not completed")
         return False
 
     # ---------- main loop ----------
@@ -634,6 +965,9 @@ class Q:
                 continue
             if "任务在身" in c:
                 log("have unfinished quest; cancelling")
+                if self.held_books():
+                    self.return_books()
+                    self.to_shifang()
                 self.cancel("unfinished")
                 continue
             if "fullme" in c:
