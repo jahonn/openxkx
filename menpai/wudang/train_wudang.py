@@ -319,23 +319,16 @@ def do_learn_skills(bot, targets):
                     if st:
                         qi = st.get("qi", 0)
                         jing = st.get("jing", 0)
+                        max_jing = max(1, st.get("max_jing", 125))
                         nl = st.get("neili", 0)
                         max_nl = st.get("max_neili", 100)
-                        if jing >= 45 and nl < 55 and qi >= 45:
+                        # PKUXKX dazuo requires jing >= ~70% of max_jing regardless of amt
+                        if jing * 100 >= max_jing * 75 and nl < 55 and qi >= 45:
                             amt = min(qi - 20, max(25, max_nl - nl + 5))
-                            # dazuo N needs about N jing; asking more fails with
-                            # 「你现在精不够，无法控制内息的流动」 and wastes the round.
-                            if jing >= 15:
-                                amt = min(amt, jing - 5)
-                            else:
-                                amt = 0
                             if amt >= 10:
-                                log(f"post-regen low neili ({nl}/{max_nl}), qi={qi}, jing={jing} -> dazuo {amt} in-place")
+                                log(f"post-regen low neili ({nl}/{max_nl}), qi={qi}, jing={jing}/{max_jing} -> dazuo {amt} in-place")
                                 bot._raw_send(f"dazuo {amt}")
                                 wait_dazuo_done(bot, timeout=35.0)
-                            else:
-                                log(f"post-regen low neili ({nl}/{max_nl}), jing={jing} too low for dazuo, sleeping...")
-                                safe_sleep(bot)
                         elif jing < 45 and nl < 25:
                             log(f"post-regen jing={jing} & neili={nl}/{max_nl} both low, sleeping...")
                             safe_sleep(bot)

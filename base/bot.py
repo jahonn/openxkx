@@ -298,6 +298,14 @@ class Bot:
     def reconnect(self, force=False):
         """Reconnect the telnet link if needed and log in again."""
         acc = json.load(open(ACC))
+        if not force:
+            try:
+                st = ctl({"op": "status"}, 5)
+                if st.get("ok") and st.get("last_rx_age", 0) > 120:
+                    self.note(f"reconnect: stale socket (last_rx_age={st.get('last_rx_age', 0):.0f}s); forcing restart")
+                    force = True
+            except OSError:
+                pass
         self.note(f"reconnect: start (force={force})")
         if force or not self.daemon_alive():
             os.system(f"cd {shlex.quote(DIR)} && {shlex.quote(sys.executable)} {shlex.quote(MUD_PY)} stop >/dev/null 2>&1; sleep 1; {shlex.quote(sys.executable)} {shlex.quote(MUD_PY)} start {acc.get('host','mud.pkuxkx.net')} {acc.get('port',8081)} >/dev/null 2>&1")
@@ -366,6 +374,9 @@ class Bot:
         self.note(f"reconnect: {'ok' if ok else 'FAILED'} (login_msg={logged}, verified={verified})")
         # The daemon-stop marker written by our own restart must not trigger yet another reconnect.
         self.pull()
+        if not ok and not force and "密码错误" not in out:
+            self.note("reconnect: retrying with force=True after failed login on existing socket")
+            return self.reconnect(force=True)
         self.disconnected = not ok
         self._last_tick = time.time()
         return ok

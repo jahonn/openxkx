@@ -131,7 +131,7 @@ class Q:
 
     # ---------- navigation to 十方堂 / 紫霄殿 from known areas ----------
     def to_shifang(self):
-        for attempt in range(6):
+        for attempt in range(35):
             r = self.where()
             if r == "十方堂":
                 return True
@@ -397,6 +397,8 @@ class Q:
         return out
 
     def turnin(self):
+        if self.where() != "十方堂":
+            self.to_shifang()
         out = self.send("ask chongxu about success", wait=4.0, quiet=0.8)
         c = clean(out)
         m = re.search(r"(\S+?)点经验", c)
