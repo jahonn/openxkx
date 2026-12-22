@@ -364,8 +364,22 @@ class Q:
         if self.where() != "十方堂":
             self.to_shifang()
         out = ""
-        for attempt in range(3):
+        for attempt in range(4):
+            # to_shifang() can stop early (e.g. route back from 复真观 passes the
+            # 上十八盘 maze); never send cancel unless we really stand in 十方堂.
+            here = self.where()
+            tries = 0
+            while here != "十方堂" and tries < 3:
+                self.to_shifang()
+                here = self.where()
+                tries += 1
+            if here != "十方堂":
+                log(f"cancel ({why}): cannot reach 十方堂, still at {here}")
+                time.sleep(2.0)
+                continue
             out = self.send("ask chongxu about cancel", wait=4.0, quiet=0.8)
+            if "取消" not in out:
+                out += self.bot.wait_output(3.0)
             if "这里没有这个人" in out:
                 self.to_shifang()
                 continue
