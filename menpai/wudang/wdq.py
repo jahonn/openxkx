@@ -958,11 +958,11 @@ class Q:
 
     # ---------- main loop ----------
     def loop(self, minutes=50.0, learn_every=6):
-        deadline = time.time() + minutes * 60
+        deadline = time.monotonic() + minutes * 60  # monotonic: host suspend/freeze must not eat the quest budget
         self.to_shifang()
         n = 0
         idle = 0
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             if self.fullme_block:
                 log("fullme block detected; stopping quest loop")
                 break

@@ -110,6 +110,47 @@ class Bot:
             self.engine.feed(text)
         return text
 
+    @staticmethod
+    def _reply_complete(buf):
+        lines = [l for l in buf.splitlines() if l.strip()]
+        if not lines:
+            return False
+        if not lines[-1].lstrip().startswith(">"):
+            return False
+        # A lone ">" is usually the tail of the previous reply arriving late;
+        # treat it as incomplete unless some content precedes it.
+        content = [l for l in lines if not l.lstrip().startswith(">")]
+        return bool(content)
+
+    def _settle_late_reply(self, maxwait=2.5):
+        """Before sending, absorb a previous reply that is still arriving late.
+
+        If output arrived recently and does not yet end with the '>' prompt, the
+        previous reply is probably incomplete; wait for the rest so it is not
+        mistaken for the reply to the command we are about to send.
+        """
+        try:
+            age = time.time() - os.path.getmtime(LOG)
+            with open(LOG, "rb") as f:
+                f.seek(max(0, os.path.getsize(LOG) - 400))
+                tail = strip(f.read().decode("utf-8", "replace"))
+        except OSError:
+            return
+        if age > 4.0 or self._reply_complete(tail):
+            return
+        end = time.time() + maxwait
+        while time.time() < end:
+            time.sleep(0.15)
+            self.pull()
+            try:
+                with open(LOG, "rb") as f:
+                    f.seek(max(0, os.path.getsize(LOG) - 400))
+                    tail = strip(f.read().decode("utf-8", "replace"))
+            except OSError:
+                return
+            if self._reply_complete(tail):
+                return
+
     def wait_output(self, maxwait=6.0, until=None, quiet=None):
         quiet = self.quiet if quiet is None else quiet
         end = time.time() + maxwait
@@ -126,7 +167,12 @@ class Bot:
                     buf += self.pull()
                     return buf
             elif buf and time.time() - last >= quiet:
-                return buf
+                # Server replies can arrive in chunks separated by >quiet seconds on a
+                # slow link.  Every reply ends with the ">" prompt; if we have not seen it
+                # yet, keep waiting (bounded by maxwait) instead of returning a partial or
+                # stale reply that then shifts onto the next command.
+                if self._reply_complete(buf) or time.time() - last >= max(quiet * 3, 2.0):
+                    return buf
             time.sleep(0.15)
         return buf
 
@@ -187,6 +233,7 @@ class Bot:
         if gap < self.min_gap:
             time.sleep(self.min_gap - gap)
         self.pull()  # discard unrelated output? no: keep it, but return only reply
+        self._settle_late_reply()
         try:
             resp = self._raw_send(cmd, secret)
             if isinstance(resp, dict) and not resp.get("ok", True):
