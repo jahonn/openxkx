@@ -699,6 +699,7 @@ class Q:
         "俞岱岩住处": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("e", "东厢走廊"), ("e", "俞岱岩")],
         "丹房": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("e", "东厢走廊"), ("e", "俞岱岩"), ("s", "丹房")],
         "小校场": [("e", "小校场")],
+        "龙虎殿": [("sd", "龙虎殿")],
     }
     BOOK_RE = re.compile(r"([^\s│()]+?)\((Zhuang zi|Jing|Dao de jing|Daojing)\)", re.I)
 
@@ -1159,7 +1160,10 @@ class Q:
         steps = self.SAFE_CHANT_PLACES.get(place)
         if steps is None:
             return False
-        if not self.to_shifang():
+        if place == "龙虎殿":
+            if not self.permit_xiashan():
+                return False
+        elif not self.to_shifang():
             return False
         if self.where() != "十方堂":
             return False
@@ -1212,6 +1216,10 @@ class Q:
         exp = st.get("exp", 0) or 0
         log(f"songjing: book={book} chapter={chapter}({section}) place={place} exp={exp}")
 
+        if place not in self.SAFE_CHANT_PLACES:
+            log(f"songjing: place {place} is not a verified safe temple room; skipping quest before borrowing")
+            return self.songjing_abort(f"songjing: unsafe/unmapped place {place}")
+
         held = self.held_books()
         if held and not self.ensure_library():
             return self.songjing_abort("songjing: library route failed")
@@ -1263,9 +1271,6 @@ class Q:
             if not borrowed:
                 return self.songjing_abort("songjing: borrow failed")
 
-        if place not in self.SAFE_CHANT_PLACES:
-            log(f"songjing: place {place} is not a verified safe temple room; skipping quest")
-            return self.songjing_abort(f"songjing: unsafe/unmapped place {place}")
 
         info = self.find_section(chapter, section, book)
         if not info or not info.get("text"):
