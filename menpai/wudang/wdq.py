@@ -1013,9 +1013,9 @@ class Q:
     def read_page(self, n):
         """Run 'page N' and parse the page (see parse_page)."""
         for attempt in range(4):
-            out = self.send(f"page {n}", wait=3.5, quiet=0.8, until="诵经\(chanting\)")
+            out = self.send(f"page {n}", wait=3.5, quiet=0.8, until=r"诵经\(chanting\)")
             if "诵经(chanting)" not in out:
-                out += self.bot.wait_output(3.0, until="诵经\(chanting\)")
+                out += self.bot.wait_output(3.0, until=r"诵经\(chanting\)")
             c = clean(out)
             if "正忙" in c and "诵经(chanting)" not in c:
                 time.sleep(2.0)
@@ -1180,7 +1180,7 @@ class Q:
             if chunk:
                 buf += chunk
             c = clean(buf)
-            if re.search(r"诵经完毕|诵经完成|诵完|完成了诵经|诵读完毕|你站了起来|恍然|有所领悟|心领神会", c):
+            if re.search(r"诵唱完|布置的功课|可以回去向他要奖赏|对道家养生术的理解|诵经完毕|诵经完成|诵完|完成了诵经|诵读完毕|你站了起来|恍然|有所领悟|心领神会", c):
                 break
             if re.search(r"什么？|没有这本书|不对|错误|不是这里|这里不是", c) and len(c) < 400:
                 break
