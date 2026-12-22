@@ -498,8 +498,20 @@ class Q:
         plain = re.sub(r"\x1b\[[0-9;]*m", "", raw)
         log(f"liandan result={result}: {' '.join(plain.split())[-220:]}")
         for _ in range(30):
+            # Already in 俞岱岩住处 (e.g. the first "n" arrived but its reply was
+            # lost during a reconnect, so mv() reported failure)? Then "n" would
+            # only bump into the north wall; stop here instead of retrying.
+            room = self.look()[0]
+            if room and "俞岱岩" in room:
+                break
+            # Still in 丹房: stand up from the cushion (no-op if already standing),
+            # then walk north into 俞岱岩住处.
             o = self.send("zhanqi", wait=2.5)
             if self.mv("n", "俞岱岩"):
+                break
+            room = self.look()[0]
+            if room and "俞岱岩" in room:
+                log("liandan: already at 俞岱岩住处 after move north")
                 break
             time.sleep(2.0)
         out = self.send("ask yu about 炼丹", wait=4.0, quiet=0.8)
