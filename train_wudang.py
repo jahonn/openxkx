@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""Wudang 紫霄殿 training automation: dazuo (内力) + learn taoism/literate from 谷虚道长.
+
+Usage:
+  train_wudang.py dazuo [target_neili]
+  train_wudang.py learn [taoism_target] [literate_target]
+  train_wudang.py all [target_neili] [taoism_target] [literate_target]
+"""
+import fcntl, os, re, sys, time
+from bot import Bot
+
+BASE_DIR = os.environ.get("OPENXKX_DIR", os.path.dirname(os.path.abspath(__file__)))
+LOCK_PATH = os.path.join(BASE_DIR, "train.lock")
+_lock_fh = None
+
+
+def acquire_single_instance():
+    """Refuse to start if another trainer instance holds the lock."""
+    global _lock_fh
+    _lock_fh = open(LOCK_PATH, "a+")
+    try:
+        fcntl.flock(_lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        _lock_fh.seek(0)
+        print(f"another trainer instance is running (pid {_lock_fh.read().strip()}); exiting", flush=True)
+        sys.exit(3)
+    _lock_fh.seek(0); _lock_fh.truncate()
+    _lock_fh.write(str(os.getpid())); _lock_fh.flush()
+
+BED_FROM_ZIXIAO = ["e", "e"]
+BACK_FROM_BED = ["w", "w"]
+FOOD_FROM_ZIXIAO = ["w", "w"]
+BACK_FROM_FOOD = ["e", "e"]
+GUIQUAN_FROM_ZIXIAO = ["n", "n", "e"]
+BACK_FROM_GUIQUAN = ["w", "s", "s"]
+
+
+def log(msg):
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def strip_echo(text):
+    return "\n".join(l for l in text.splitlines() if not l.strip().startswith(">>>")).strip()
+
+
+def ensure_at_zixiao(bot):
+    """Ensure online and standing in 紫霄殿."""
+    if not bot.ensure_online():
+        log("ensure_online failed!")
+        return False
+    for _ in range(4):
+        out = strip_echo(bot.send("look", wait=3.0, quiet=0.6))
+        if not out:
+            if not bot.ensure_online():
+                return False
+            continue
+        if "紫霄殿 -" in out or "谷虚道长" in out:
+            return True
+        if "十方堂 -" in out:
+            bot.send("n", wait=3.0, quiet=0.5)
+        elif "右配殿 -" in out:
+            bot.send("w", wait=3.0, quiet=0.5)
+        elif "左配殿 -" in out:
+            bot.send("e", wait=3.0, quiet=0.5)
+        elif "大通铺" in out:
+            for d in BACK_FROM_BED:
+                bot.send(d, wait=2.5, quiet=0.5)
+        elif "素宴" in out:
+            for d in BACK_FROM_FOOD:
+                bot.send(d, wait=2.5, quiet=0.5)
+        elif "后堂 -" in out:
+            bot.send("s", wait=3.0, quiet=0.5)
+        elif "龟泉 -" in out:
+            for d in BACK_FROM_GUIQUAN:
+                bot.send(d, wait=2.5, quiet=0.5)
+        else:
+            log(f"Unexpected room during ensure_at_zixiao: {out[:160]}")
+            return False
+    out = strip_echo(bot.send("look", wait=3.0, quiet=0.6))
+    return "紫霄殿 -" in out or "谷虚道长" in out
+
+
+_last_sleep_ts = 0.0
+
+
+def safe_sleep(bot, maxwait=80):
+    global _last_sleep_ts
+    """Walk from 紫霄殿 to east 客房, sleep until awake, reconnect if needed, return to 紫霄殿."""
+    if not ensure_at_zixiao(bot):
+        return False
+    elapsed = time.time() - _last_sleep_ts
+    if _last_sleep_ts > 0 and elapsed < 62:
+        wait_cd = int(62 - elapsed) + 1
+        log(f"waiting {wait_cd}s for sleep cooldown before walking to bed...")
+        time.sleep(wait_cd)
+    for d in BED_FROM_ZIXIAO:
+        bot.send(d, wait=2.5, quiet=0.5)
+    out = bot.send("sleep", wait=4.0, quiet=0.6)
+    if "这里不是你能睡的地方" in out:
+        log("sleep aborted: wrong room, recovering to 紫霄殿")
+        ensure_at_zixiao(bot)
+        return False
+    if "刚睡过" in out or "睡不着" in out or "三分钟" in out:
+        log("sleep cooldown, waiting 25s...")
+        time.sleep(25)
+        out = bot.send("sleep", wait=4.0, quiet=0.6)
+
+    end = time.time() + maxwait
+    buf = out
+    woke = "醒来" in buf
+    while not woke and time.time() < end:
+        time.sleep(1.5)
+        chunk = bot.pull()
+        if chunk:
+            buf += chunk
+            if "醒来" in buf:
+                woke = True
+                break
+    if woke:
+        _last_sleep_ts = time.time()
+    else:
+        log("sleep: no wake message within timeout, verifying connection...")
+        bot.ensure_online()
+    time.sleep(0.8)
+    for d in BACK_FROM_BED:
+        bot.send(d, wait=2.5, quiet=0.5)
+    return ensure_at_zixiao(bot)
+
+
+def check_supply(bot, force_food=False):
+    hp = bot.hp()
+    if not hp:
+        return
+    food = hp.get("食物", 200)
+    water = hp.get("饮水", 200)
+    if food < 120 or force_food:
+        # First try eating any carried food in inventory
+        full_local = False
+        for item in ["baicai", "shanyao", "zhou"]:
+            for _ in range(4):
+                out = bot.send(f"eat {item}", wait=2.0, quiet=0.4)
+                if "太饱" in out or "再也吃不下" in out:
+                    full_local = True
+                    break
+                if "没有" in out or "不能吃" in out:
+                    break
+            if full_local:
+                break
+        if full_local:
+            hp2 = bot.hp()
+            if hp2 and hp2.get("食物", 0) >= 180:
+                log(f"ate carried food, food now {hp2.get('食物')}")
+                force_food = False
+                food = hp2.get("食物", 200)
+    if food < 120 or force_food:
+        log(f"food low ({food}), walking to west 客房 for 素宴")
+        if ensure_at_zixiao(bot):
+            for d in FOOD_FROM_ZIXIAO:
+                bot.send(d, wait=2.5, quiet=0.5)
+            for item in ["zhou", "baicai", "shanyao", "zhou"]:
+                bot.send(f"get {item}", wait=2.5, quiet=0.4)
+                full = False
+                for _ in range(5):
+                    out = bot.send(f"eat {item}", wait=2.5, quiet=0.4)
+                    if "太饱" in out or "再也吃不下" in out:
+                        full = True
+                        break
+                    if "没有" in out:
+                        break
+                if full:
+                    break
+            for d in BACK_FROM_FOOD:
+                bot.send(d, wait=2.5, quiet=0.5)
+            ensure_at_zixiao(bot)
+    if water < 120:
+        log(f"water low ({water}), walking to 龟泉")
+        if ensure_at_zixiao(bot):
+            for d in GUIQUAN_FROM_ZIXIAO:
+                bot.send(d, wait=2.5, quiet=0.5)
+            bot.send("drink", wait=3.0, quiet=0.6)
+            for d in BACK_FROM_GUIQUAN:
+                bot.send(d, wait=2.5, quiet=0.5)
+            ensure_at_zixiao(bot)
+
+
+def wait_dazuo_done(bot, timeout=40.0):
+    end = time.time() + timeout
+    buf = ""
+    while time.time() < end:
+        chunk = bot.pull()
+        if chunk:
+            buf += chunk
+            if re.search(r"站了起来|内力上限增加了|瓶颈|无法打坐|气血不足|内力修为似乎已经|你现在正忙|你不能在这里打坐|没法打坐|你现在精不够", buf):
+                time.sleep(0.5)
+                buf += bot.pull()
+                return buf
+        time.sleep(0.25)
+    return buf
+
+
+def do_dazuo(bot, target_neili=100, max_rounds=300):
+    log(f"=== DAZUO START (target max_neili={target_neili}) ===")
+    if not ensure_at_zixiao(bot):
+        return False
+    check_supply(bot)
+    no_gain = 0
+    for r in range(1, max_rounds + 1):
+        st = bot.hpbrief()
+        if not st:
+            time.sleep(2.0)
+            st = bot.hpbrief()
+            if not st:
+                if not ensure_at_zixiao(bot):
+                    return False
+                st = bot.hpbrief()
+                if not st:
+                    return False
+
+        max_nl = st["max_neili"]
+        nl = st["neili"]
+        qi = st["qi"]
+        max_qi = st["max_qi"]
+        if max_nl >= target_neili:
+            log(f"Reached target max_neili={max_nl} >= {target_neili}")
+            return True
+
+        if r % 15 == 0:
+            check_supply(bot)
+
+        if qi < 30:
+            if nl >= 25 and max_nl > 20:
+                bot.send("yun recover", wait=2.5, quiet=0.5)
+                continue
+            else:
+                log(f"qi low ({qi}/{max_qi}) & neili ({nl}/{max_nl}), sleeping...")
+                safe_sleep(bot)
+                continue
+
+        need = max(10, 2 * max_nl - nl + 5)
+        amt = min(max(10, qi - 15), need)
+        if amt < 10:
+            safe_sleep(bot)
+            continue
+
+        bot._raw_send(f"dazuo {amt}")
+        out = wait_dazuo_done(bot, timeout=45.0)
+        if not strip_echo(out):
+            log("empty dazuo output, checking connection...")
+            if not ensure_at_zixiao(bot):
+                return False
+            continue
+        if "瓶颈" in out or ("无法继续" in out and "内力" in out) or "内力修为似乎已经" in out:
+            log(f"Hit neili cap at max_neili={max_nl}")
+            return True
+        if "气血不足" in out:
+            safe_sleep(bot)
+            continue
+        if "内力增加了" in out or "内力上限增加了" in out:
+            no_gain = 0
+            if r % 5 == 0:
+                log(f"round {r}: max_neili ~ {max_nl+1} (amt={amt}, qi={qi})")
+        else:
+            no_gain += 1
+            if no_gain >= 8:
+                st2 = bot.hpbrief()
+                if st2 and st2.get("max_neili", max_nl) > max_nl:
+                    no_gain = 0
+                else:
+                    log(f"No neili gain for 8 rounds (max_neili={st2.get('max_neili') if st2 else max_nl}), stopping dazuo.")
+                    return True
+    return True
+
+
+def do_learn_skills(bot, targets):
+    log(f"=== LEARN START: {targets} ===")
+    if not ensure_at_zixiao(bot):
+        return False
+    check_supply(bot)
+    for skill, target in targets:
+        skills = bot.skills()
+        cur = skills.get(skill, 0.0)
+        log(f"Skill {skill}: current={cur}, target={target}")
+        if cur >= target:
+            continue
+
+        fails = 0
+        for rnd in range(1, 1200):
+            if rnd % 12 == 0:
+                check_supply(bot)
+
+            out = bot.send(f"xue guxu for {skill} 5", wait=3.5, quiet=0.5)
+            clean = strip_echo(out)
+            if not clean:
+                log("empty xue output, reconnecting & verifying 紫霄殿...")
+                if not ensure_at_zixiao(bot):
+                    return False
+                continue
+
+            if "太饿" in clean or "饥肠辘辘" in clean or "饿得" in clean or "太渴" in clean or "口干舌燥" in clean:
+                check_supply(bot, force_food=("饿" in clean))
+                continue
+
+            if "太累了" in clean or "精神不济" in clean or "没有精神" in clean:
+                reg = bot.send("yun regenerate", wait=2.5, quiet=0.5)
+                if "内力不够" in reg or "真气不足" in reg or "没有内力" in reg or "无法运功" in reg or "枯竭" in reg:
+                    log(f"tired learning {skill} & low neili, sleeping...")
+                    safe_sleep(bot)
+                else:
+                    # jing was just refilled; only dazuo in-place when jing>=45 and qi>=45
+                    st = bot.hpbrief()
+                    if st:
+                        qi = st.get("qi", 0)
+                        jing = st.get("jing", 0)
+                        nl = st.get("neili", 0)
+                        max_nl = st.get("max_neili", 100)
+                        if jing >= 45 and nl < 55 and qi >= 45:
+                            amt = min(qi - 20, max(25, max_nl - nl + 5))
+                            log(f"post-regen low neili ({nl}/{max_nl}), qi={qi}, jing={jing} -> dazuo {amt} in-place")
+                            bot._raw_send(f"dazuo {amt}")
+                            wait_dazuo_done(bot, timeout=35.0)
+                        elif jing < 45 and nl < 25:
+                            log(f"post-regen jing={jing} & neili={nl}/{max_nl} both low, sleeping...")
+                            safe_sleep(bot)
+                continue
+
+            if "潜能不够" in clean or ("不够" in clean and "潜能" in clean):
+                log("Out of potential, stopping.")
+                return True
+
+            if any(k in clean for k in ("无法再教", "程度已经不输", "没有办法学习", "高于你的师父", "只能学到", "缺乏实战经验", "无法领会", "没有这项技能", "不传授")):
+                log(f"Reached teacher/prereq cap for {skill}: {clean[-120:]}")
+                break
+
+            if "没有这个人" in clean:
+                log("guxu not here, recovering to 紫霄殿...")
+                if not ensure_at_zixiao(bot):
+                    return False
+                continue
+
+            if "进步" in clean or "心得" in clean:
+                fails = 0
+            else:
+                fails += 1
+                if fails >= 5:
+                    log(f"5 consecutive non-progress on {skill}, stopping: {clean[-120:]}")
+                    break
+
+            if rnd % 8 == 0:
+                sk = bot.skills()
+                cur = sk.get(skill, cur)
+                log(f"{skill} now {cur:.2f} / {target}")
+                if cur >= target:
+                    log(f"{skill} reached target {target}!")
+                    break
+    return True
+
+
+def main():
+    acquire_single_instance()
+    mode = sys.argv[1] if len(sys.argv) > 1 else "all"
+    bot = Bot(min_gap=0.7, quiet=0.5)
+    if not ensure_at_zixiao(bot):
+        log("Cannot connect/login or reach 紫霄殿!")
+        sys.exit(1)
+
+    if mode == "dazuo":
+        tgt = int(sys.argv[2]) if len(sys.argv) > 2 else 100
+        do_dazuo(bot, target_neili=tgt)
+    elif mode == "learn":
+        t_tao = int(sys.argv[2]) if len(sys.argv) > 2 else 60
+        t_lit = int(sys.argv[3]) if len(sys.argv) > 3 else 60
+        do_learn_skills(bot, [("taoism", t_tao), ("literate", t_lit)])
+    elif mode == "martial":
+        tgt = int(sys.argv[2]) if len(sys.argv) > 2 else 20
+        do_learn_skills(bot, [
+            ("force", tgt), ("taiji-shengong", tgt),
+            ("dodge", tgt), ("tiyunzong", tgt),
+            ("parry", tgt), ("sword", tgt), ("cuff", tgt),
+            ("taiji-quan", tgt), ("taiji-jian", tgt),
+        ])
+    elif mode == "all":
+        tgt_nl = int(sys.argv[2]) if len(sys.argv) > 2 else 100
+        t_tao = int(sys.argv[3]) if len(sys.argv) > 3 else 60
+        t_lit = int(sys.argv[4]) if len(sys.argv) > 4 else 60
+        do_dazuo(bot, target_neili=tgt_nl)
+        # basics/specials first (server cap ~11 at exp 146), then knowledge skills
+        basics = [("force", 11), ("taiji-shengong", 11), ("dodge", 11), ("tiyunzong", 11),
+                  ("parry", 11), ("sword", 11), ("cuff", 11)]
+        do_learn_skills(bot, basics + [("taoism", t_tao), ("literate", t_lit)])
+        # keep training afterwards: cycle dazuo + taoism/literate forever
+        while True:
+            do_dazuo(bot, target_neili=tgt_nl)
+            do_learn_skills(bot, [("taoism", t_tao), ("literate", t_lit)])
+            log("cycle done; sleeping 60s before next cycle")
+            time.sleep(60)
+    log("=== TRAIN FINISHED ===")
+
+
+if __name__ == "__main__":
+    main()

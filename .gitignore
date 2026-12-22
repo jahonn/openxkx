@@ -1,0 +1,10 @@
+account.json
+*.log
+*.out
+*.pid
+*.sock
+*.lock
+.read_offset
+__pycache__/
+*.pyc
+.env

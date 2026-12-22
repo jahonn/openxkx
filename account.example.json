@@ -1,0 +1,8 @@
+{
+  "id": "your_id",
+  "name": "你的角色名",
+  "password": "your_password",
+  "host": "mud.pkuxkx.net",
+  "port": 8081,
+  "encoding": "utf-8"
+}
