@@ -19,7 +19,10 @@ openxkx/
 │   └── triggers.py             # 正则触发器引擎
 ├── common/                     # 通用 bot（跨门派 / 通用）
 │   ├── __init__.py
-│   └── supervise_train.sh      # 练功脚本异常退出时自动重启
+│   ├── supervise_train.sh      # 练功脚本异常退出时自动重启
+│   ├── gps.py                  # 通用 GPS 导航：地图、定位、最短路、自动行走
+│   └── maps/
+│       └── wudang.json         # 武当山房间图（来自实际游戏记录）
 ├── menpai/                     # 门派 bot
 │   ├── __init__.py
 │   └── wudang/                 # 武当
@@ -27,6 +30,8 @@ openxkx/
 │       ├── wdq.py              # 冲虚道长新手任务循环
 │       ├── wudang_quests.py    # 五行阵走位、龟泉取水等
 │       └── train_wudang.py     # 紫霄殿练功
+├── tests/
+│   └── test_gps.py             # GPS 模块单元测试
 ├── account.example.json        # 账号配置示例
 ├── README.md
 └── LICENSE
@@ -38,6 +43,8 @@ openxkx/
 | 基础 bot | `base/bot.py` | 自动化基础层：跟踪 `session.log`、指令限速、发言指令拦截、断线检测与自动重连登录、技能/状态解析 |
 | 基础 bot | `base/triggers.py` | 正则触发器引擎（冷却、分组、优先级） |
 | 通用 bot | `common/supervise_train.sh` | 练功脚本异常退出时自动重启 |
+| 通用 bot | `common/gps.py` | 通用 GPS 导航：加载 `common/maps/` 地图，按房间名+出口+描述定位，Dijkstra 最短路，驱动 bot 逐步行走并校验、重定位 |
+| 通用 bot | `common/maps/wudang.json` | 武当山房间图：69 个房间、129 条有向边，全部来自实际游戏记录中观察到的房间与成功移动 |
 | 门派 bot | `menpai/wudang/wdq.py` | 冲虚道长新手任务循环：阵法、采气、炼丹（按炉火颜色调火）、诵经等，含武当山内导航 |
 | 门派 bot | `menpai/wudang/wudang_quests.py` | 武当新手任务：五行阵走位、龟泉取水等 |
 | 门派 bot | `menpai/wudang/train_wudang.py` | 紫霄殿练功：打坐提升内力、向谷虚道长学习基本功与武当武功（单实例文件锁） |
@@ -85,6 +92,68 @@ python3 -m menpai.wudang.wdq loop 35
 `account.json`、运行时生成的日志（`session.log`、`bot.log`、`quest.log`、`train.out` 等）、`ctl.sock`、`daemon.pid`、`train.lock` 都放在**仓库根目录**；也可以用环境变量 `OPENXKX_DIR` 指定其它数据目录。
 
 `account.json` 中使用到的字段：`id`（英文 ID）、`password`（密码）、`name`（角色中文名，用于识别五行阵中点到自己的走位提示）、`host`、`port`。
+
+## 通用 GPS 导航（`common/gps.py`）
+
+`common/gps.py` 提供跨门派可用的导航能力，只依赖 Python 标准库：
+
+- `Room` / `Edge`：房间（`id`、`name`、`area`、`exits`、`desc_keywords`、`aliases`）和有向边（`to`、`cmd`、`cost`、`special`、`note`）。
+- `WorldMap`：从 `common/maps/*.json` 加载一个或多个地图。
+  - `locate(room_name, exits=None, area=None, prev_room_id=None, desc=None, last_cmd=None)`：按房间名、`look` 显示的出口、描述关键词和上一个已知房间定位，返回候选房间 id（最可能的在前）。用于区分同名房间，例如多个「石阶」「上十八盘」「山路」「小校场」，以及两间「客房」。
+  - `find_path(start_id, goal, avoid_special=False)`：Dijkstra 最短路，返回 `[(cmd, expected_room_id, expected_room_name), ...]`；`goal` 可以是房间 id，也可以是唯一的房间名或别名（同名时取最近的一个）。已在目标返回 `[]`，不可达返回 `None`。
+  - `resolve`、`check`、`save_json`、`load_json`、`merge`：名称解析、完整性检查、保存，以及合并外部房间图（支持以 id 为键的 rooms 字典和单独的 `edges` 列表，可用 `id_prefix` 避免 id 冲突），便于以后导入更大的 PKUXKX 地图数据。
+- `Navigator(bot, world)`：配合 `base.bot.Bot` 使用（只需要 `send(cmd, wait=...)`）。
+  - `where()`：`look` 后解析房间名、出口和描述，返回定位到的候选房间 id。
+  - `go_to(goal, max_retries=3)`：定位当前位置、计算最短路、逐步行走并核对到达房间；遇到“你现在正忙着呢”“动作还没有完成”等忙状态会重试，遇到“这个方向没有出路”或偏离路线时重新定位并重新规划。
+
+### 地图格式（`common/maps/`）
+
+```json
+{
+  "format": "openxkx-map", "version": 1, "area": "武当",
+  "rooms": [
+    {"id": "wd.shifangtang", "name": "十方堂", "area": "武当",
+     "exits": ["e", "n", "ne", "nw", "sd", "se", "sw", "w"],
+     "desc_keywords": ["紫霄宫的朝拜殿"],
+     "links": [{"to": "wd.zixiaodian", "cmd": "n", "cost": 1}]}
+  ]
+}
+```
+
+方向统一使用缩写（`n`、`sd`、`nwu`、`up`、`enter`、`out` 等），加载时会把 `north`、`southdown` 这类全称自动转换为缩写。`exits` 是 `look` 中列出的出口；`links` 只收录实际走过的移动，所以某些反向边可能暂时缺失。`enter` / `out` 这类特殊出口标记为 `special`，可用 `avoid_special=True` 避开。
+
+`wudang.json` 目前包含 69 个房间、129 条边。由于只收录实际走过的边，武当山门一侧（遇真宫 → 进山门 → 元和观 → … → 磨针井 → 太子坡）目前只能单向走向上山方向，从十方堂无法规划到这些房间。
+
+### 离线命令行
+
+```bash
+python3 -m common.gps path wd.kefang_sleep 十方堂     # 最短路（起点同名时请用房间 id）
+python3 -m common.gps path wd.danfang 复真观二层
+python3 -m common.gps locate 石阶 --exits "northeast southup" --prev wd.yuanheguan
+python3 -m common.gps rooms --area 武当
+python3 -m common.gps info wd.danfang
+python3 -m common.gps check                           # 检查是否有指向不存在房间的边
+```
+
+### Python 用法
+
+```python
+from common.gps import WorldMap, Navigator
+from base.bot import Bot
+
+world = WorldMap.load()                     # 读取 common/maps/*.json
+print(world.find_path("wd.shifangtang", "丹房"))
+
+nav = Navigator(Bot(), world)               # 需要已启动的 mud.py 守护进程
+print(nav.where())
+nav.go_to("复真观二层")
+```
+
+### 测试
+
+```bash
+python3 -m unittest discover -s tests -v
+```
 
 ## 特性
 

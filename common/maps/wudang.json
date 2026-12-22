@@ -1,0 +1,1647 @@
+{
+ "format": "openxkx-map",
+ "version": 1,
+ "area": "武当",
+ "source": "由本角色实际游戏日志中观察到的房间描述、出口与成功移动整理；只收录实际走过的边，未走过的反向边不补。",
+ "rooms": [
+  {
+   "id": "wd.yuzhengong",
+   "name": "遇真宫",
+   "area": "武当",
+   "exits": [
+    "ne",
+    "w"
+   ],
+   "desc_keywords": [
+    "遇真宫坐落武当北麓入山处"
+   ],
+   "links": [
+    {
+     "to": "wd.shijie_yuzhen",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shijie_yuzhen",
+   "name": "石阶",
+   "area": "武当",
+   "exits": [
+    "e",
+    "swu"
+   ],
+   "desc_keywords": [
+    "遇真宫西侧青石阶"
+   ],
+   "links": [
+    {
+     "to": "wd.jinshanmen",
+     "cmd": "swu",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.jinshanmen",
+   "name": "进山门",
+   "area": "武当",
+   "exits": [
+    "ned",
+    "sw"
+   ],
+   "desc_keywords": [
+    "坊额之上苍劲有力地题着"
+   ],
+   "links": [
+    {
+     "to": "wd.yuanheguan",
+     "cmd": "sw",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.yuanheguan",
+   "name": "元和观",
+   "area": "武当",
+   "exits": [
+    "ne",
+    "sw",
+    "wu"
+   ],
+   "desc_keywords": [
+    "此处隐匿于山林深处"
+   ],
+   "links": [
+    {
+     "to": "wd.shijie_yuanhe",
+     "cmd": "sw",
+     "cost": 1
+    },
+    {
+     "to": "wd.yuxugong",
+     "cmd": "wu",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.yuxugong",
+   "name": "玉虚宫",
+   "area": "武当",
+   "exits": [
+    "ed"
+   ],
+   "desc_keywords": [
+    "玉虚宫为武当山中规模宏敞"
+   ],
+   "links": [
+    {
+     "to": "wd.yuanheguan",
+     "cmd": "ed",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shijie_yuanhe",
+   "name": "石阶",
+   "area": "武当",
+   "exits": [
+    "ne",
+    "su"
+   ],
+   "desc_keywords": [
+    "元和观西南的石阶"
+   ],
+   "links": [
+    {
+     "to": "wd.yuanheguan",
+     "cmd": "ne",
+     "cost": 1
+    },
+    {
+     "to": "wd.haohanpo",
+     "cmd": "su",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.haohanpo",
+   "name": "好汉坡",
+   "area": "武当",
+   "exits": [
+    "nd",
+    "se"
+   ],
+   "desc_keywords": [
+    "因得「"
+   ],
+   "links": [
+    {
+     "to": "wd.shijie_yuanhe",
+     "cmd": "nd",
+     "cost": 1
+    },
+    {
+     "to": "wd.huilongguan",
+     "cmd": "se",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.huilongguan",
+   "name": "回龙观",
+   "area": "武当",
+   "exits": [
+    "nw",
+    "seu",
+    "swu"
+   ],
+   "desc_keywords": [
+    "此观依着险峻的山脊盘旋而建"
+   ],
+   "links": [
+    {
+     "to": "wd.shijie_huilong",
+     "cmd": "swu",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shijie_huilong",
+   "name": "石阶",
+   "area": "武当",
+   "exits": [
+    "ned",
+    "sw"
+   ],
+   "desc_keywords": [
+    "回龙观西南的石阶"
+   ],
+   "links": [
+    {
+     "to": "wd.huilongguan",
+     "cmd": "ned",
+     "cost": 1
+    },
+    {
+     "to": "wd.mozhenjing",
+     "cmd": "sw",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.mozhenjing",
+   "name": "磨针井",
+   "area": "武当",
+   "exits": [
+    "ne",
+    "swu"
+   ],
+   "desc_keywords": [
+    "古树阴翳下嵌着一方清冽的石井"
+   ],
+   "links": [
+    {
+     "to": "wd.taizipo",
+     "cmd": "swu",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shijie_mozhen",
+   "name": "石阶",
+   "area": "武当",
+   "exits": [
+    "se",
+    "w"
+   ],
+   "desc_keywords": [
+    "石阶横于磨针井西侧"
+   ],
+   "links": [
+    {
+     "to": "wd.taizipo",
+     "cmd": "se",
+     "cost": 1
+    },
+    {
+     "to": "wd.shijie_zhenan",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.taizipo",
+   "name": "太子坡",
+   "area": "武当",
+   "exits": [
+    "ned",
+    "nw",
+    "su"
+   ],
+   "desc_keywords": [
+    "此处地势豁然开朗"
+   ],
+   "links": [
+    {
+     "to": "wd.mozhenjing",
+     "cmd": "ned",
+     "cost": 1
+    },
+    {
+     "to": "wd.shijie_mozhen",
+     "cmd": "nw",
+     "cost": 1
+    },
+    {
+     "to": "wd.shizifeng",
+     "cmd": "su",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shizifeng",
+   "name": "狮子峰",
+   "area": "武当",
+   "exits": [
+    "nd",
+    "sw"
+   ],
+   "desc_keywords": [
+    "远望如雄狮蹲踞"
+   ],
+   "links": [
+    {
+     "to": "wd.taizipo",
+     "cmd": "nd",
+     "cost": 1
+    },
+    {
+     "to": "wd.shijie_shizi",
+     "cmd": "sw",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shijie_shizi",
+   "name": "石阶",
+   "area": "武当",
+   "exits": [
+    "ne",
+    "su"
+   ],
+   "desc_keywords": [
+    "狮子峰西南一条石阶"
+   ],
+   "links": [
+    {
+     "to": "wd.shizifeng",
+     "cmd": "ne",
+     "cost": 1
+    },
+    {
+     "to": "wd.jiuquhuangheqiang",
+     "cmd": "su",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.jiuquhuangheqiang",
+   "name": "九曲黄河墙",
+   "area": "武当",
+   "exits": [
+    "nd",
+    "ne"
+   ],
+   "desc_keywords": [
+    "夹道筑朱红高墙"
+   ],
+   "links": [
+    {
+     "to": "wd.shijie_shizi",
+     "cmd": "nd",
+     "cost": 1
+    },
+    {
+     "to": "wd.fuzhenguan",
+     "cmd": "ne",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.fuzhenguan",
+   "name": "复真观",
+   "area": "武当",
+   "exits": [
+    "sw",
+    "up"
+   ],
+   "desc_keywords": [
+    "观门前悬着一块新漆的匾额"
+   ],
+   "links": [
+    {
+     "to": "wd.jiuquhuangheqiang",
+     "cmd": "sw",
+     "cost": 1
+    },
+    {
+     "to": "wd.fuzhenguan2",
+     "cmd": "up",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.fuzhenguan2",
+   "name": "复真观二层",
+   "area": "武当",
+   "exits": [
+    "down",
+    "up"
+   ],
+   "desc_keywords": [
+    "这里是复真观二层"
+   ],
+   "links": [
+    {
+     "to": "wd.fuzhenguan",
+     "cmd": "down",
+     "cost": 1
+    },
+    {
+     "to": "wd.fuzhenguan3",
+     "cmd": "up",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.fuzhenguan3",
+   "name": "复真观三层",
+   "area": "武当",
+   "exits": [
+    "down",
+    "up"
+   ],
+   "desc_keywords": [
+    "这里是复真观三层"
+   ],
+   "links": [
+    {
+     "to": "wd.fuzhenguan2",
+     "cmd": "down",
+     "cost": 1
+    },
+    {
+     "to": "wd.fuzhenguan4",
+     "cmd": "up",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.fuzhenguan4",
+   "name": "复真观四层",
+   "area": "武当",
+   "exits": [
+    "down"
+   ],
+   "desc_keywords": [
+    "这里是复真观四层"
+   ],
+   "links": [
+    {
+     "to": "wd.fuzhenguan3",
+     "cmd": "down",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shijie_zhenan",
+   "name": "石阶",
+   "area": "武当",
+   "exits": [
+    "e",
+    "su"
+   ],
+   "desc_keywords": [
+    "石阶折向南去"
+   ],
+   "links": [
+    {
+     "to": "wd.shijie_mozhen",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.shijie_longquan",
+     "cmd": "su",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shijie_longquan",
+   "name": "石阶",
+   "area": "武当",
+   "exits": [
+    "nd",
+    "se",
+    "w"
+   ],
+   "desc_keywords": [
+    "石阶至此稍宽，西侧便是龙泉观门墙"
+   ],
+   "links": [
+    {
+     "to": "wd.shijie_zhenan",
+     "cmd": "nd",
+     "cost": 1
+    },
+    {
+     "to": "wd.jianheqiao",
+     "cmd": "se",
+     "cost": 1
+    },
+    {
+     "to": "wd.longquanguan",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.longquanguan",
+   "name": "龙泉观",
+   "area": "武当",
+   "exits": [
+    "e"
+   ],
+   "desc_keywords": [
+    "此间道观依着山势傍泉而建"
+   ],
+   "links": [
+    {
+     "to": "wd.shijie_longquan",
+     "cmd": "e",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.jianheqiao",
+   "name": "剑河桥",
+   "area": "武当",
+   "exits": [
+    "nw",
+    "w"
+   ],
+   "desc_keywords": [
+    "涧水如剑光一线"
+   ],
+   "links": [
+    {
+     "to": "wd.shijie_longquan",
+     "cmd": "nw",
+     "cost": 1
+    },
+    {
+     "to": "wd.shangshiba_e",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shangshiba_e",
+   "name": "上十八盘",
+   "area": "武当",
+   "exits": [
+    "e",
+    "nwu"
+   ],
+   "desc_keywords": [
+    "此处山势盘旋曲折"
+   ],
+   "links": [
+    {
+     "to": "wd.jianheqiao",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.shangshiba_s",
+     "cmd": "nwu",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shangshiba_s",
+   "name": "上十八盘",
+   "area": "武当",
+   "exits": [
+    "s",
+    "sed"
+   ],
+   "desc_keywords": [
+    "一条由青石铺就的古栈道盘桓向上"
+   ],
+   "links": [
+    {
+     "to": "wd.shangshiba_n",
+     "cmd": "s",
+     "cost": 1
+    },
+    {
+     "to": "wd.shangshiba_e",
+     "cmd": "sed",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shangshiba_n",
+   "name": "上十八盘",
+   "area": "武当",
+   "exits": [
+    "n",
+    "nwu"
+   ],
+   "desc_keywords": [
+    "道依着陡峭的山脊层层叠上"
+   ],
+   "links": [
+    {
+     "to": "wd.shangshiba_s",
+     "cmd": "n",
+     "cost": 1
+    },
+    {
+     "to": "wd.shangshiba_enter",
+     "cmd": "nwu",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shangshiba_enter",
+   "name": "上十八盘",
+   "area": "武当",
+   "exits": [
+    "enter",
+    "s",
+    "sed"
+   ],
+   "desc_keywords": [
+    "峭壁悬崖间的石阶宛如一条白练"
+   ],
+   "links": [
+    {
+     "to": "wd.yandong",
+     "cmd": "enter",
+     "cost": 1,
+     "special": true
+    },
+    {
+     "to": "wd.shijie_shangshiba",
+     "cmd": "s",
+     "cost": 1
+    },
+    {
+     "to": "wd.shangshiba_n",
+     "cmd": "sed",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.yandong",
+   "name": "岩洞",
+   "area": "武当",
+   "exits": [
+    "out"
+   ],
+   "desc_keywords": [
+    "又窄又暗的小山洞"
+   ],
+   "links": [
+    {
+     "to": "wd.shangshiba_enter",
+     "cmd": "out",
+     "cost": 1,
+     "special": true
+    }
+   ]
+  },
+  {
+   "id": "wd.shijie_shangshiba",
+   "name": "石阶",
+   "area": "武当",
+   "exits": [
+    "n",
+    "swu",
+    "wu"
+   ],
+   "desc_keywords": [
+    "上十八盘尽处接一段平缓石阶"
+   ],
+   "links": [
+    {
+     "to": "wd.shangshiba_enter",
+     "cmd": "n",
+     "cost": 1
+    },
+    {
+     "to": "wd.longhudian",
+     "cmd": "wu",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shanlu_shijie",
+   "name": "山路",
+   "area": "武当",
+   "exits": [
+    "ned",
+    "nw",
+    "swu",
+    "wu"
+   ],
+   "desc_keywords": [
+    "石阶尽处改走土石山路"
+   ],
+   "links": [
+    {
+     "to": "wd.shijie_shangshiba",
+     "cmd": "ned",
+     "cost": 1
+    },
+    {
+     "to": "wd.shanlu_nw",
+     "cmd": "nw",
+     "cost": 1
+    },
+    {
+     "to": "wd.wuyaling",
+     "cmd": "swu",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shanlu_nw",
+   "name": "山路",
+   "area": "武当",
+   "exits": [
+    "nwu",
+    "se"
+   ],
+   "desc_keywords": [
+    "山路折向西北"
+   ],
+   "links": [
+    {
+     "to": "wd.ntianmen",
+     "cmd": "nwu",
+     "cost": 1
+    },
+    {
+     "to": "wd.shanlu_shijie",
+     "cmd": "se",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.ntianmen",
+   "name": "南天门",
+   "area": "武当",
+   "exits": [
+    "ne",
+    "nwd",
+    "se",
+    "sed"
+   ],
+   "desc_keywords": [
+    "一座巨大的石坊拔地而起"
+   ],
+   "links": [
+    {
+     "to": "wd.leishendong",
+     "cmd": "ne",
+     "cost": 1
+    },
+    {
+     "to": "wd.feishengyan",
+     "cmd": "nwd",
+     "cost": 1
+    },
+    {
+     "to": "wd.houmen",
+     "cmd": "se",
+     "cost": 1
+    },
+    {
+     "to": "wd.shanlu_nw",
+     "cmd": "sed",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.leishendong",
+   "name": "雷神洞",
+   "area": "武当",
+   "exits": [
+    "sw"
+   ],
+   "desc_keywords": [
+    "雷神造像"
+   ],
+   "links": [
+    {
+     "to": "wd.ntianmen",
+     "cmd": "sw",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.feishengyan",
+   "name": "飞升岩",
+   "area": "武当",
+   "exits": [
+    "nw",
+    "seu"
+   ],
+   "desc_keywords": [
+    "御风飞升"
+   ],
+   "links": []
+  },
+  {
+   "id": "wd.wuyaling",
+   "name": "乌鸦岭",
+   "area": "武当",
+   "exits": [
+    "ned",
+    "swd"
+   ],
+   "desc_keywords": [
+    "岭上多乌鸦"
+   ],
+   "links": [
+    {
+     "to": "wd.shanlu_shijie",
+     "cmd": "ned",
+     "cost": 1
+    },
+    {
+     "to": "wd.qixingshu",
+     "cmd": "swd",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.qixingshu",
+   "name": "七星树",
+   "area": "武当",
+   "exits": [
+    "neu",
+    "s"
+   ],
+   "desc_keywords": [
+    "七株古杉列如北斗"
+   ],
+   "links": [
+    {
+     "to": "wd.wuyaling",
+     "cmd": "neu",
+     "cost": 1
+    },
+    {
+     "to": "wd.shanlu_qixing",
+     "cmd": "s",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shanlu_qixing",
+   "name": "山路",
+   "area": "武当",
+   "exits": [
+    "e",
+    "n",
+    "su"
+   ],
+   "desc_keywords": [
+    "七星树南侧山路渐陡"
+   ],
+   "links": [
+    {
+     "to": "wd.qixingshu",
+     "cmd": "n",
+     "cost": 1
+    },
+    {
+     "to": "wd.chaotiangong",
+     "cmd": "su",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.chaotiangong",
+   "name": "朝天宫",
+   "area": "武当",
+   "exits": [
+    "nd",
+    "seu",
+    "w"
+   ],
+   "desc_keywords": [
+    "朝天宫殿里供奉着真武大帝"
+   ],
+   "links": [
+    {
+     "to": "wd.shanlu_qixing",
+     "cmd": "nd",
+     "cost": 1
+    },
+    {
+     "to": "wd.yitianmen",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.yitianmen",
+   "name": "一天门",
+   "area": "武当",
+   "exits": [
+    "e",
+    "s"
+   ],
+   "desc_keywords": [
+    "额题「一天门」"
+   ],
+   "links": [
+    {
+     "to": "wd.chaotiangong",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.huixianqiao",
+     "cmd": "s",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.huixianqiao",
+   "name": "会仙桥",
+   "area": "武当",
+   "exits": [
+    "n",
+    "su"
+   ],
+   "desc_keywords": [
+    "一桥横跨两崖之间"
+   ],
+   "links": [
+    {
+     "to": "wd.yitianmen",
+     "cmd": "n",
+     "cost": 1
+    },
+    {
+     "to": "wd.tianzhufengxia",
+     "cmd": "su",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.tianzhufengxia",
+   "name": "天柱峰下",
+   "area": "武当",
+   "exits": [
+    "nd"
+   ],
+   "desc_keywords": [
+    "直入云霄的山峰"
+   ],
+   "links": [
+    {
+     "to": "wd.huixianqiao",
+     "cmd": "nd",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.longhudian",
+   "name": "龙虎殿",
+   "area": "武当",
+   "exits": [
+    "ed",
+    "nu",
+    "up"
+   ],
+   "desc_keywords": [
+    "紫霄宫的正门龙虎殿"
+   ],
+   "links": [
+    {
+     "to": "wd.shijie_shangshiba",
+     "cmd": "ed",
+     "cost": 1
+    },
+    {
+     "to": "wd.shifangtang",
+     "cmd": "nu",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shifangtang",
+   "name": "十方堂",
+   "area": "武当",
+   "exits": [
+    "e",
+    "n",
+    "ne",
+    "nw",
+    "sd",
+    "se",
+    "sw",
+    "w"
+   ],
+   "desc_keywords": [
+    "紫霄宫的朝拜殿"
+   ],
+   "links": [
+    {
+     "to": "wd.xiaochang_e",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.zixiaodian",
+     "cmd": "n",
+     "cost": 1
+    },
+    {
+     "to": "wd.longhudian",
+     "cmd": "sd",
+     "cost": 1
+    },
+    {
+     "to": "wd.xiaochang_w",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.xiaochang_w",
+   "name": "小校场",
+   "area": "武当",
+   "exits": [
+    "e",
+    "n",
+    "s"
+   ],
+   "desc_keywords": [
+    "大石板铺地的广场一角"
+   ],
+   "links": [
+    {
+     "to": "wd.shifangtang",
+     "cmd": "e",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.xiaochang_e",
+   "name": "小校场",
+   "area": "武当",
+   "exits": [
+    "n",
+    "s",
+    "w"
+   ],
+   "desc_keywords": [
+    "大石板铺地的广场一角"
+   ],
+   "links": [
+    {
+     "to": "wd.xiaochang_ne",
+     "cmd": "n",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.xiaochang_ne",
+   "name": "小校场",
+   "area": "武当",
+   "exits": [
+    "s",
+    "sw",
+    "w"
+   ],
+   "desc_keywords": [
+    "大石板铺地的广场一角"
+   ],
+   "links": [
+    {
+     "to": "wd.xiaochang_nw",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.xiaochang_nw",
+   "name": "小校场",
+   "area": "武当",
+   "exits": [
+    "e",
+    "s",
+    "se"
+   ],
+   "desc_keywords": [
+    "大石板铺地的广场一角"
+   ],
+   "links": [
+    {
+     "to": "wd.xiaochang_w",
+     "cmd": "s",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.zixiaodian",
+   "name": "紫霄殿",
+   "area": "武当",
+   "exits": [
+    "e",
+    "n",
+    "s",
+    "w"
+   ],
+   "desc_keywords": [
+    "三十六根巨柱"
+   ],
+   "links": [
+    {
+     "to": "wd.youpeidian",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.houtang",
+     "cmd": "n",
+     "cost": 1
+    },
+    {
+     "to": "wd.shifangtang",
+     "cmd": "s",
+     "cost": 1
+    },
+    {
+     "to": "wd.zuopeidian",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.zuopeidian",
+   "name": "左配殿",
+   "area": "武当",
+   "exits": [
+    "e",
+    "w"
+   ],
+   "desc_keywords": [
+    "光线略暗，神台上贡着几位天尊"
+   ],
+   "links": [
+    {
+     "to": "wd.zixiaodian",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.kefang_food",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.youpeidian",
+   "name": "右配殿",
+   "area": "武当",
+   "exits": [
+    "e",
+    "w"
+   ],
+   "desc_keywords": [
+    "光线很暗，神台上贡着几个"
+   ],
+   "links": [
+    {
+     "to": "wd.kefang_sleep",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.zixiaodian",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.kefang_food",
+   "name": "客房",
+   "area": "武当",
+   "exits": [
+    "e"
+   ],
+   "desc_keywords": [
+    "素宴"
+   ],
+   "aliases": [
+    "食物客房"
+   ],
+   "links": [
+    {
+     "to": "wd.zuopeidian",
+     "cmd": "e",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.kefang_sleep",
+   "name": "客房",
+   "area": "武当",
+   "exits": [
+    "w"
+   ],
+   "desc_keywords": [
+    "大通铺"
+   ],
+   "aliases": [
+    "睡觉客房"
+   ],
+   "links": [
+    {
+     "to": "wd.youpeidian",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.houtang",
+   "name": "后堂",
+   "area": "武当",
+   "exits": [
+    "e",
+    "n",
+    "s",
+    "w"
+   ],
+   "desc_keywords": [
+    "这里已经是武当的内院了"
+   ],
+   "links": [
+    {
+     "to": "wd.shanfang",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.qianyuan",
+     "cmd": "n",
+     "cost": 1
+    },
+    {
+     "to": "wd.zixiaodian",
+     "cmd": "s",
+     "cost": 1
+    },
+    {
+     "to": "wd.xiaodao",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shanfang",
+   "name": "膳房",
+   "area": "武当",
+   "exits": [
+    "e",
+    "w"
+   ],
+   "desc_keywords": [
+    "武当弟子用餐的地方"
+   ],
+   "links": [
+    {
+     "to": "wd.houtang",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.xiaodao",
+   "name": "小道",
+   "area": "武当",
+   "exits": [
+    "e",
+    "w"
+   ],
+   "desc_keywords": [
+    "一条碎石小道"
+   ],
+   "links": [
+    {
+     "to": "wd.houtang",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.jingxiuge",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.jingxiuge",
+   "name": "静修阁",
+   "area": "武当",
+   "exits": [
+    "e",
+    "up"
+   ],
+   "desc_keywords": [
+    "清心静修的地方"
+   ],
+   "links": [
+    {
+     "to": "wd.xiaodao",
+     "cmd": "e",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.qianyuan",
+   "name": "前院",
+   "area": "武当",
+   "exits": [
+    "e",
+    "n",
+    "s",
+    "w"
+   ],
+   "desc_keywords": [
+    "灵霄宫的前院"
+   ],
+   "links": [
+    {
+     "to": "wd.guiquan",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.houyuan",
+     "cmd": "n",
+     "cost": 1
+    },
+    {
+     "to": "wd.houtang",
+     "cmd": "s",
+     "cost": 1
+    },
+    {
+     "to": "wd.xicemen",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.guiquan",
+   "name": "龟泉",
+   "area": "武当",
+   "exits": [
+    "w"
+   ],
+   "desc_keywords": [
+    "又叫太乙真庆泉"
+   ],
+   "links": [
+    {
+     "to": "wd.qianyuan",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.xicemen",
+   "name": "西侧门",
+   "area": "武当",
+   "exits": [
+    "e",
+    "w"
+   ],
+   "desc_keywords": [
+    "一道圆形小门"
+   ],
+   "links": [
+    {
+     "to": "wd.qianyuan",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.linqian",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.linqian",
+   "name": "林前",
+   "area": "武当",
+   "exits": [
+    "e",
+    "n"
+   ],
+   "desc_keywords": [
+    "西侧门外一片空地"
+   ],
+   "links": [
+    {
+     "to": "wd.xicemen",
+     "cmd": "e",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.houyuan",
+   "name": "后院",
+   "area": "武当",
+   "exits": [
+    "e",
+    "n",
+    "s",
+    "w"
+   ],
+   "desc_keywords": [
+    "灵霄宫的后院"
+   ],
+   "links": [
+    {
+     "to": "wd.dongxiangzoulang",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.houmen",
+     "cmd": "n",
+     "cost": 1
+    },
+    {
+     "to": "wd.qianyuan",
+     "cmd": "s",
+     "cost": 1
+    },
+    {
+     "to": "wd.xilang",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.houmen",
+   "name": "后门",
+   "area": "武当",
+   "exits": [
+    "nw",
+    "s"
+   ],
+   "desc_keywords": [
+    "一道残旧的小木门"
+   ],
+   "links": [
+    {
+     "to": "wd.ntianmen",
+     "cmd": "nw",
+     "cost": 1
+    },
+    {
+     "to": "wd.houyuan",
+     "cmd": "s",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.xilang",
+   "name": "西廊",
+   "area": "武当",
+   "exits": [
+    "e",
+    "w"
+   ],
+   "desc_keywords": [
+    "南面是一间大屋子"
+   ],
+   "links": [
+    {
+     "to": "wd.houyuan",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.beicemen",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.beicemen",
+   "name": "北侧门",
+   "area": "武当",
+   "exits": [
+    "e",
+    "w"
+   ],
+   "desc_keywords": [
+    "一道虚掩着的小木门"
+   ],
+   "links": [
+    {
+     "to": "wd.xilang",
+     "cmd": "e",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.dongxiangzoulang",
+   "name": "东厢走廊",
+   "area": "武当",
+   "exits": [
+    "e",
+    "n",
+    "s",
+    "w"
+   ],
+   "desc_keywords": [
+    "隐约可以听到东边传来呼吸声"
+   ],
+   "links": [
+    {
+     "to": "wd.yudaiyan",
+     "cmd": "e",
+     "cost": 1
+    },
+    {
+     "to": "wd.wuqishi",
+     "cmd": "n",
+     "cost": 1
+    },
+    {
+     "to": "wd.chashi",
+     "cmd": "s",
+     "cost": 1
+    },
+    {
+     "to": "wd.houyuan",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.wuqishi",
+   "name": "武器室",
+   "area": "武当",
+   "exits": [
+    "s"
+   ],
+   "desc_keywords": [
+    "整齐地摆放着几把竹剑"
+   ],
+   "links": [
+    {
+     "to": "wd.dongxiangzoulang",
+     "cmd": "s",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.chashi",
+   "name": "茶室",
+   "area": "武当",
+   "exits": [
+    "n"
+   ],
+   "desc_keywords": [
+    "满屋的果香和茶香"
+   ],
+   "links": [
+    {
+     "to": "wd.dongxiangzoulang",
+     "cmd": "n",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.yudaiyan",
+   "name": "俞岱岩住处",
+   "area": "武当",
+   "exits": [
+    "s",
+    "w"
+   ],
+   "desc_keywords": [
+    "武当三侠－－俞岱"
+   ],
+   "links": [
+    {
+     "to": "wd.danfang",
+     "cmd": "s",
+     "cost": 1
+    },
+    {
+     "to": "wd.dongxiangzoulang",
+     "cmd": "w",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.danfang",
+   "name": "丹房",
+   "area": "武当",
+   "exits": [
+    "n"
+   ],
+   "desc_keywords": [
+    "炼丹炉"
+   ],
+   "links": [
+    {
+     "to": "wd.yudaiyan",
+     "cmd": "n",
+     "cost": 1
+    }
+   ]
+  }
+ ]
+}
