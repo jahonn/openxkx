@@ -5,11 +5,18 @@ Usage: wdq.py loop [minutes]
 Never speaks in public channels (bot.py blocks speech commands).
 """
 import os, re, sys, time, json
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bot import Bot
-import wudang_quests as wq
 
-DIR = os.environ.get("OPENXKX_DIR", os.path.dirname(os.path.abspath(__file__)))
+# Sect bots live in menpai/wudang/, so the repository root is two levels up.
+# Adding it to sys.path lets the script run both as "python3 -m menpai.wudang.wdq"
+# and directly as "python3 menpai/wudang/wdq.py".
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from base.bot import Bot
+from menpai.wudang import wudang_quests as wq
+
+DIR = os.environ.get("OPENXKX_DIR") or REPO_ROOT
 RAW = os.path.join(DIR, "session.raw.log")
 QLOG = os.path.join(DIR, "quest.log")
 

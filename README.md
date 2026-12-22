@@ -4,21 +4,47 @@ openxkx 是一个用 Python 写的轻量级 MUD 客户端，附带一套**武当
 
 它由一个常驻后台的 telnet 守护进程和若干上层脚本组成：守护进程保持与服务器的连接并把输出写入日志，上层脚本通过本地 Unix socket 发送指令、跟踪日志、按规则自动执行练功和门派新手任务。
 
-## 模块说明
+## 目录结构
 
-| 文件 | 作用 |
-| --- | --- |
-| `mud.py` | telnet 客户端与后台守护进程：telnet 协商、ANSI 清理、会话日志、Unix socket 控制接口 |
-| `bot.py` | 自动化基础层：跟踪 `session.log`、指令限速、发言指令拦截、断线检测与自动重连登录、技能/状态解析 |
-| `triggers.py` | 正则触发器引擎（冷却、分组、优先级） |
-| `wudang_quests.py` | 武当新手任务：五行阵走位、龟泉取水等 |
-| `wdq.py` | 冲虚道长新手任务循环：阵法、采气、炼丹（按炉火颜色调火）、诵经等，含武当山内导航 |
-| `train_wudang.py` | 紫霄殿练功：打坐提升内力、向谷虚道长学习基本功与武当武功（单实例文件锁） |
-| `supervise_train.sh` | 练功脚本异常退出时自动重启 |
+代码按四类组织：**主客户端**、**基础 bot**、**通用 bot**、**门派 bot**。
+
+```
+openxkx/
+├── client/                     # 主客户端
+│   ├── __init__.py
+│   └── mud.py                  # telnet 客户端与后台守护进程
+├── base/                       # 基础 bot
+│   ├── __init__.py
+│   ├── bot.py                  # 自动化基础层
+│   └── triggers.py             # 正则触发器引擎
+├── common/                     # 通用 bot（跨门派 / 通用）
+│   ├── __init__.py
+│   └── supervise_train.sh      # 练功脚本异常退出时自动重启
+├── menpai/                     # 门派 bot
+│   ├── __init__.py
+│   └── wudang/                 # 武当
+│       ├── __init__.py
+│       ├── wdq.py              # 冲虚道长新手任务循环
+│       ├── wudang_quests.py    # 五行阵走位、龟泉取水等
+│       └── train_wudang.py     # 紫霄殿练功
+├── account.example.json        # 账号配置示例
+├── README.md
+└── LICENSE
+```
+
+| 分类 | 文件 | 作用 |
+| --- | --- | --- |
+| 主客户端 | `client/mud.py` | telnet 客户端与后台守护进程：telnet 协商、ANSI 清理、会话日志、Unix socket 控制接口 |
+| 基础 bot | `base/bot.py` | 自动化基础层：跟踪 `session.log`、指令限速、发言指令拦截、断线检测与自动重连登录、技能/状态解析 |
+| 基础 bot | `base/triggers.py` | 正则触发器引擎（冷却、分组、优先级） |
+| 通用 bot | `common/supervise_train.sh` | 练功脚本异常退出时自动重启 |
+| 门派 bot | `menpai/wudang/wdq.py` | 冲虚道长新手任务循环：阵法、采气、炼丹（按炉火颜色调火）、诵经等，含武当山内导航 |
+| 门派 bot | `menpai/wudang/wudang_quests.py` | 武当新手任务：五行阵走位、龟泉取水等 |
+| 门派 bot | `menpai/wudang/train_wudang.py` | 紫霄殿练功：打坐提升内力、向谷虚道长学习基本功与武当武功（单实例文件锁） |
 
 ## 快速开始
 
-环境要求：Python 3.8+（仅使用标准库），Linux / macOS。
+环境要求：Python 3.8+（仅使用标准库），Linux / macOS。请在仓库根目录下运行以下命令。
 
 ```bash
 git clone https://github.com/jahonn/openxkx.git
@@ -29,25 +55,34 @@ cp account.example.json account.json
 chmod 600 account.json
 # 编辑 account.json，填入你的英文 ID、角色中文名和密码
 
-# 2. 启动后台守护进程并登录
-python3 mud.py start mud.pkuxkx.net 8081
-python3 mud.py login
+# 2. 启动后台守护进程并登录（主客户端）
+python3 client/mud.py start mud.pkuxkx.net 8081
+python3 client/mud.py login
 
-# 3. 查看输出 / 发送指令
-python3 mud.py read
-python3 bot.py do "look" "hp"
+# 3. 查看输出 / 发送指令（主客户端 / 基础 bot）
+python3 client/mud.py read
+python3 base/bot.py do "look" "hp"
 
-# 4. 自动化（按需）
-python3 train_wudang.py martial 20     # 学习武功到 20 级
-python3 train_wudang.py learn 60 80    # 学习道学 / 读书写字
-python3 wdq.py loop 35                 # 刷冲虚道长新手任务 35 分钟
-bash supervise_train.sh                # 守护练功脚本
+# 4. 自动化（门派 bot / 通用 bot，按需）
+python3 menpai/wudang/train_wudang.py martial 20     # 学习武功到 20 级
+python3 menpai/wudang/train_wudang.py learn 60 80    # 学习道学 / 读书写字
+python3 menpai/wudang/wdq.py loop 35                 # 刷冲虚道长新手任务 35 分钟
+bash common/supervise_train.sh                       # 守护练功脚本
 
 # 5. 结束
-python3 mud.py stop
+python3 client/mud.py stop
 ```
 
-运行时生成的日志、socket、pid、锁文件都放在脚本所在目录；也可以用环境变量 `OPENXKX_DIR` 指定其它目录。
+各 Python 脚本也可以用模块方式运行，效果相同，例如：
+
+```bash
+python3 -m client.mud status
+python3 -m base.bot status
+python3 -m menpai.wudang.train_wudang martial 20
+python3 -m menpai.wudang.wdq loop 35
+```
+
+`account.json`、运行时生成的日志（`session.log`、`bot.log`、`quest.log`、`train.out` 等）、`ctl.sock`、`daemon.pid`、`train.lock` 都放在**仓库根目录**；也可以用环境变量 `OPENXKX_DIR` 指定其它数据目录。
 
 `account.json` 中使用到的字段：`id`（英文 ID）、`password`（密码）、`name`（角色中文名，用于识别五行阵中点到自己的走位提示）、`host`、`port`。
 

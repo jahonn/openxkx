@@ -8,14 +8,22 @@ CLI:
   wudang_quests.py drink          # From 十方堂 -> 龟泉 -> drink -> 十方堂
 """
 import json, os, re, sys, time
-from bot import Bot
+
+# Sect bots live in menpai/wudang/, so the repository root is two levels up.
+# Adding it to sys.path lets the script run both as "python3 -m menpai.wudang.wudang_quests"
+# and directly as "python3 menpai/wudang/wudang_quests.py".
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from base.bot import Bot
 
 ELEMS = ["金", "木", "水", "火", "土"]
 
 
 def _load_char_name():
     """Chinese character name from account.json, used to recognise own 阵法 messages."""
-    base = os.environ.get("OPENXKX_DIR", os.path.dirname(os.path.abspath(__file__)))
+    base = os.environ.get("OPENXKX_DIR") or REPO_ROOT
     try:
         with open(os.path.join(base, "account.json"), encoding="utf-8") as f:
             return (json.load(f).get("name") or "").strip()

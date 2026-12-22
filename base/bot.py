@@ -11,11 +11,25 @@ CLI:
   bot.py learn TEACHER SKILL... [--target N] [--bed "cmds"] [--back "cmds"]
   bot.py status
   bot.py login          reconnect + login if disconnected
+
+Can be imported as base.bot / run as python3 -m base.bot, or executed
+directly (python3 base/bot.py). Runtime files (session.log, ctl.sock,
+account.json, bot.log, ...) live in the repository root by default; set
+OPENXKX_DIR to use another directory.
 """
 import json, os, re, shlex, socket, sys, time, threading
-from triggers import TriggerEngine
 
-DIR = os.environ.get("OPENXKX_DIR", os.path.dirname(os.path.abspath(__file__)))
+# The base bot lives in base/, so the repository root is one level up.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from base.triggers import TriggerEngine
+
+DIR = os.environ.get("OPENXKX_DIR") or REPO_ROOT
+BASE_DIR = DIR  # runtime data directory (repository root by default)
+# The client is located relative to the code, not the (overridable) data directory.
+MUD_PY = os.path.join(REPO_ROOT, "client", "mud.py")
 LOG = os.path.join(DIR, "session.log")
 SOCK = os.path.join(DIR, "ctl.sock")
 ACC = os.path.join(DIR, "account.json")
@@ -239,7 +253,7 @@ class Bot:
         acc = json.load(open(ACC))
         self.note(f"reconnect: start (force={force})")
         if force or not self.daemon_alive():
-            os.system(f"cd {shlex.quote(DIR)} && python3 mud.py stop >/dev/null 2>&1; sleep 1; python3 mud.py start {acc.get('host','mud.pkuxkx.net')} {acc.get('port',8081)} >/dev/null 2>&1")
+            os.system(f"cd {shlex.quote(DIR)} && {shlex.quote(sys.executable)} {shlex.quote(MUD_PY)} stop >/dev/null 2>&1; sleep 1; {shlex.quote(sys.executable)} {shlex.quote(MUD_PY)} start {acc.get('host','mud.pkuxkx.net')} {acc.get('port',8081)} >/dev/null 2>&1")
             time.sleep(3)
             self.offset = max(0, os.path.getsize(LOG) - 4096)
         elif not self.connected():

@@ -9,10 +9,17 @@ Usage:
   mud.py read [--all]                 # print new (or all) output
   mud.py status | stop
   mud.py login                        # login using account.json
+
+Can be run directly (python3 client/mud.py ...) or as a module
+(python3 -m client.mud ...) from the repository root.
+Runtime files (session.log, ctl.sock, daemon.pid, account.json, ...) live in
+the repository root by default; set OPENXKX_DIR to use another directory.
 """
 import json, os, re, socket, sys, time, threading, select, signal
 
-DIR = os.environ.get("OPENXKX_DIR", os.path.dirname(os.path.abspath(__file__)))
+# The main client lives in client/, so the repository root is one level up.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DIR = os.environ.get("OPENXKX_DIR") or REPO_ROOT
 LOG = os.path.join(DIR, "session.log")
 RAW = os.path.join(DIR, "session.raw.log")
 SOCK = os.path.join(DIR, "ctl.sock")

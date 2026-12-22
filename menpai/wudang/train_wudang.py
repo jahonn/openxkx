@@ -7,9 +7,17 @@ Usage:
   train_wudang.py all [target_neili] [taoism_target] [literate_target]
 """
 import fcntl, os, re, sys, time
-from bot import Bot
 
-BASE_DIR = os.environ.get("OPENXKX_DIR", os.path.dirname(os.path.abspath(__file__)))
+# Sect bots live in menpai/wudang/, so the repository root is two levels up.
+# Adding it to sys.path lets the script run both as "python3 -m menpai.wudang.train_wudang"
+# and directly as "python3 menpai/wudang/train_wudang.py".
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from base.bot import Bot
+
+BASE_DIR = os.environ.get("OPENXKX_DIR") or REPO_ROOT
 LOCK_PATH = os.path.join(BASE_DIR, "train.lock")
 _lock_fh = None
 
