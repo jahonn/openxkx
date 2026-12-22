@@ -1,0 +1,152 @@
+"""Offline tests for 诵经 page parsing, book-title detection and fast page lookup."""
+import os
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+if os.path.isdir(os.path.join(ROOT, "menpai")):
+    import menpai.wudang.wdq as wdq
+else:
+    import wdq
+
+SEP = "=" * 64
+
+
+def page_text(head, body, book, page_cn, total_cn):
+    return "\n".join([head, SEP, "==" + " " * 60 + "==",
+                      "==   " + body + "   ==",
+                      "==" + " " * 60 + "==", SEP,
+                      f"{book}                             第{page_cn}页/总{total_cn}页",
+                      "上一页(pageup)/下一页(pagedown)                   诵经(chanting)", "> "])
+
+
+ZA = page_text("庄子·杂篇·让王(19)", "屠羊说曰楚国之法", "庄子·杂篇「下卷」", "十九", "二百零八")
+NEI = page_text("庄子·内篇·逍遥游(1)", "北冥有鱼其名为鲲", "庄子·内篇「上卷」", "一", "九十五")
+
+
+class ParseTests(unittest.TestCase):
+    def test_cn_num(self):
+        self.assertEqual(wdq.Q.cn_num("十九"), 19)
+        self.assertEqual(wdq.Q.cn_num("二百零八"), 208)
+        self.assertEqual(wdq.Q.cn_num("九十五"), 95)
+
+    def test_parse_footer_book_and_pages(self):
+        info = wdq.parse_page(ZA, 19)
+        self.assertEqual(info["book"], "庄子·杂篇「下卷」")
+        self.assertEqual(info["chapter"], "庄子·杂篇·让王")
+        self.assertEqual(info["section"], 19)
+        self.assertEqual(info["page"], 19)
+        self.assertEqual(info["total"], 208)
+        self.assertIn("屠羊说", info["text"])
+
+    def test_parse_detects_wrong_book(self):
+        # page 1 of the shadowing loose copy (the 15:03 failure)
+        info = wdq.parse_page(NEI, 1)
+        self.assertEqual(info["book"], "庄子·内篇「上卷」")
+        self.assertNotEqual(info["book"], "庄子·杂篇「下卷」")
+
+    def test_parse_with_chat_noise(self):
+        noisy = "【北侠QQ群】某人(X): 抢了偶然大佬的奖励\n" + ZA
+        info = wdq.parse_page(noisy, 19)
+        self.assertEqual(info["section"], 19)
+        self.assertEqual(info["book"], "庄子·杂篇「下卷」")
+
+    def test_parse_busy_is_none(self):
+        self.assertIsNone(wdq.parse_page("你正忙着。\n> ", 3))
+
+    def test_estimate_page(self):
+        info = {"chapter": "庄子·杂篇·让王", "section": 1, "page": 1, "total": 208}
+        self.assertEqual(wdq.estimate_page(info, [], "让王", 19), 19)
+        info = {"chapter": "庄子·内篇·齐物论", "section": 28, "page": 48, "total": 95}
+        self.assertEqual(wdq.estimate_page(info, [], "齐物论", 19), 39)
+        self.assertIsNone(wdq.estimate_page(info, [], "养生主", 3))
+
+
+class FakeBook:
+    """Book model: chapters laid out back to back, one section per page."""
+
+    def __init__(self, title, chapters):
+        self.title = title
+        self.chapters = chapters  # [(short, count)]
+        self.pages = []
+        for short, n in chapters:
+            for s in range(1, n + 1):
+                self.pages.append((short, s))
+
+    def render(self, p):
+        short, s = self.pages[p - 1]
+        total = len(self.pages)
+        return {"book": self.title, "chapter": "庄子·杂篇·" + short, "section": s,
+                "page": p, "total": total, "text": "正文"}
+
+
+class FakeQ(wdq.Q):
+    def __init__(self, books):
+        # books: stack, last = most recently acquired = opened by 'page'
+        self.stack = list(books)
+        self.reads = []
+        self.dropped = []
+
+    def read_page(self, n):
+        self.reads.append(n)
+        top = self.stack[-1]
+        n = max(1, min(len(top.pages), n))
+        return top.render(n)
+
+    def book_chapters(self):
+        return [c for c, _ in self.stack[-1].chapters]
+
+    def held_books(self):
+        return [(b.title, "zhuang zi") for b in self.stack]
+
+    def drop_active_book(self, bid="zhuang zi"):
+        self.dropped.append(self.stack.pop().title)
+        return True
+
+
+ZA_BOOK = lambda: FakeBook("庄子·杂篇「下卷」", [("让王", 45), ("盗跖", 40), ("说剑", 20),
+                                              ("渔父", 25), ("列御寇", 34), ("天下", 44)])
+NEI_BOOK = lambda: FakeBook("庄子·内篇「上卷」", [("逍遥游", 20), ("齐物论", 48), ("养生主", 27)])
+
+
+class FindTests(unittest.TestCase):
+    def test_first_chapter_direct_hit(self):
+        q = FakeQ([ZA_BOOK()])
+        info = q.find_section("庄子·杂篇·让王", 19, "庄子·杂篇「下卷」")
+        self.assertEqual(info["page"], 19)
+        self.assertLessEqual(len(q.reads), 3)
+
+    def test_later_chapter(self):
+        q = FakeQ([ZA_BOOK()])
+        info = q.find_section("庄子·杂篇·天下", 30, "庄子·杂篇「下卷」")
+        self.assertEqual((info["chapter"], info["section"]), ("庄子·杂篇·天下", 30))
+        self.assertLessEqual(len(q.reads), 8)
+
+    def test_every_section_found_quickly(self):
+        for short, n in ZA_BOOK().chapters:
+            for s in (1, n // 2, n):
+                q = FakeQ([ZA_BOOK()])
+                info = q.find_section("庄子·杂篇·" + short, s, "庄子·杂篇「下卷」")
+                self.assertIsNotNone(info, (short, s))
+                self.assertEqual((info["chapter"].split("·")[-1], info["section"]), (short, s))
+                self.assertLessEqual(len(q.reads), 9, (short, s, q.reads))
+
+    def test_shadowing_loose_book_is_dropped(self):
+        # borrowed 杂篇下卷 first, then a loose 内篇上卷 picked up -> page opens 内篇
+        q = FakeQ([ZA_BOOK(), NEI_BOOK()])
+        info = q.find_section("庄子·杂篇·让王", 19, "庄子·杂篇「下卷」")
+        self.assertEqual(q.dropped, ["庄子·内篇「上卷」"])
+        self.assertEqual(info["book"], "庄子·杂篇「下卷」")
+        self.assertEqual(info["page"], 19)
+
+    def test_missing_target_book_fails_fast(self):
+        q = FakeQ([NEI_BOOK()])
+        info = q.find_section("庄子·杂篇·让王", 19, "庄子·杂篇「下卷」")
+        self.assertIsNone(info)
+        self.assertEqual(q.dropped, [])
+        self.assertLess(len(q.reads), 10)
+
+
+if __name__ == "__main__":
+    unittest.main()

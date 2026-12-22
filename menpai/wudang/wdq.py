@@ -48,6 +48,76 @@ def raw_since(pos):
     return t
 
 
+PAGE_FOOT_RE = re.compile(
+    r"^\s*(\S+?)\s+第([零一二三四五六七八九十百两\d]+)页/总([零一二三四五六七八九十百两\d]+)页")
+
+
+def parse_page(text, n=None, cn_num=None):
+    """Parse the output of 'page N'.
+
+    Layout:
+        庄子·杂篇·让王(19)
+        ====...====
+        ==   <text>   ==
+        ====...====
+        庄子·杂篇「下卷」          第十九页/总二百零八页
+    Returns dict(book, chapter, section, page, total, text) or None.
+    'book' is the volume title printed in the footer, which tells which of
+    several carried books with the same English id was actually opened.
+    """
+    cn_num = cn_num or Q.cn_num
+    c = clean(text)
+    lines = c.splitlines()
+    start = None
+    for i, l in enumerate(lines):
+        if re.match(r"^\s*={10,}\s*$", l):
+            start = i
+            break
+    if start is None or start == 0:
+        return None
+    head = None
+    for j in range(start - 1, -1, -1):
+        if lines[j].strip():
+            head = lines[j].strip()
+            break
+    hm = re.match(r"^(.+?)\((\d+)\)\s*$", head or "")
+    body, end = [], None
+    for k in range(start + 1, len(lines)):
+        if re.match(r"^\s*={10,}\s*$", lines[k]):
+            end = k
+            break
+        body.append(lines[k])
+    if not hm or end is None:
+        return None
+    ptext = re.sub(r"\s+", "", "".join(body).replace("=", ""))
+    page, total, book = n, None, None
+    for l in lines[end + 1:end + 4]:
+        fm = PAGE_FOOT_RE.match(l)
+        if fm:
+            book = fm.group(1)
+            page = cn_num(fm.group(2))
+            total = cn_num(fm.group(3))
+            break
+    return {"book": book, "chapter": hm.group(1), "section": int(hm.group(2)),
+            "page": page, "total": total, "text": ptext}
+
+
+def estimate_page(info, chapters, short, section):
+    """Guess the page holding '<short>(<section>)' from a page already read.
+
+    Each page carries exactly one section and sections are numbered from 1
+    inside each chapter, so inside the target chapter
+        target_page = page + (section - info.section).
+    Returns None when the guess cannot be made (different chapter).
+    """
+    if info["chapter"].split("·")[-1] != short:
+        return None
+    est = info["page"] + (section - info["section"])
+    if info.get("total"):
+        est = max(1, min(info["total"], est))
+    return max(1, est)
+
+
 ROOM_RE = re.compile(r"^\s*(\S+)\s+-\s*(.*)$")
 
 
@@ -651,9 +721,24 @@ class Q:
         return total + cur
 
     def inventory(self):
-        out = self.send("i", wait=3.0, quiet=0.8)
-        if "携带" not in out:
-            out += self.bot.wait_output(3.0)
+        # The inventory box can arrive several seconds late on slow links; a
+        # partial read used to look like "no books carried". Wait for the box footer.
+        out = self.send("i", wait=4.0, quiet=0.8, until="北大侠客行")
+        def complete(o):
+            return "携带" in o and "北大侠客行" in o.split("携带", 1)[1]
+        for _ in range(3):
+            if complete(out):
+                break
+            out += self.bot.wait_output(3.0, until="北大侠客行")
+        tries = 0
+        while not complete(out) and tries < 2:
+            # reply never arrived (or arrived only after the next command): ask again
+            tries += 1
+            out = self.send("i", wait=5.0, quiet=1.0, until="北大侠客行")
+            if not complete(out):
+                out += self.bot.wait_output(3.0, until="北大侠客行")
+        if not complete(out):
+            log("inventory: incomplete reply to 'i'")
         return clean(out)
 
     def held_books(self):
@@ -683,11 +768,38 @@ class Q:
             return self.at_library()
         return self.go_library()
 
-    def return_books(self):
-        """Return every borrowed scripture book to 知客道长 (give <id> to zhike).
+    def drop_loose_books(self):
+        """Drop every carried scripture (call only when none of them is borrowed).
 
-        Verified in game: 'give zhuang zi to zhike' -> '你归还了借走的道教典籍「…」。'
-        Returns True when no scripture book is left in the inventory.
+        Loose copies picked up from the library floors shadow later borrowed
+        books: 'page' and 'give zhuang zi' act on the most recently acquired
+        book with that id.
+        """
+        dropped = []
+        for _ in range(8):
+            books = self.held_books()
+            if not books:
+                break
+            info = self.read_page(1)
+            name = info.get("book") if info else books[0][0]
+            if not self.drop_active_book(books[0][1]):
+                break
+            dropped.append(name)
+        if dropped:
+            log(f"dropped loose books: {dropped}")
+        return dropped
+
+    def return_books(self):
+        """Return the borrowed scripture to 知客道长 and drop leftover loose copies.
+
+        Verified in game:
+          'give zhuang zi to zhike' -> '你归还了借走的道教典籍「…」。'  (borrowed book returned)
+          '知客道长说道：「你没有从我这里外借过图书！」'            (nothing borrowed; book is loose)
+          '…和你给我的…似乎不符！'                                   (another book is borrowed)
+        'give <id>' hands over the most recently acquired book with that id,
+        so a loose copy can hide the borrowed one. When the handed book is
+        refused, drop it (it is loose) and try again, which exposes the next
+        book. Loose copies are dropped at the end so the next 诵经 starts clean.
         """
         books = self.held_books()
         if not books:
@@ -695,18 +807,189 @@ class Q:
         if not self.ensure_library():
             log(f"return_books: cannot reach 复真观二层 (at {self.room}); holding {books}")
             return False
-        for attempt in range(3):
+        for attempt in range(8):
             books = self.held_books()
             if not books:
                 return True
-            for name, bid in books:
-                out = self.send(f"give {bid} to zhike", wait=3.0, quiet=0.8)
-                log(f"return {name}: {' '.join(clean(out).split())[:120]}")
-                time.sleep(1.0)
+            bid = books[0][1]
+            out = self.send(f"give {bid} to zhike", wait=3.0, quiet=0.8)
+            c = " ".join(clean(out).split())
+            log(f"return attempt {attempt + 1} ({books}): {c[:120]}")
+            if "归还了" in c:
+                continue
+            if "没有从我这里外借过" in c:
+                # nothing outstanding: everything carried is a loose copy
+                self.drop_loose_books()
+                return True
+            if "不符" in c or "不想要" in c:
+                # the handed book is loose and hides the borrowed one
+                if not self.drop_active_book(bid):
+                    break
+                continue
+            time.sleep(1.0)
         left = self.held_books()
         if left:
             log(f"return_books: still holding {left}")
         return not left
+
+    # ---------- lost borrowed book: replacement copy from 襄阳当铺 ----------
+    # Verified 2026-12-22: the lost book was 庄子·内篇「下卷」 (lost on death).
+    # 襄阳当铺 sells all six 庄子 volumes (im_218 = 庄子·内篇「下卷」, 5 两白银).
+    # Giving the bought copy to 知客道长 -> "你归还了借走的道教典籍「…」".
+    PAWN_BOOK_IDS = {
+        "庄子·内篇「上卷」": "im_98",
+        "庄子·内篇「下卷」": "im_218",
+        "庄子·外篇「上卷」": "im_414",
+        "庄子·外篇「下卷」": "im_219",
+        "庄子·杂篇「上卷」": "im_111",
+        "庄子·杂篇「下卷」": "im_67",
+    }
+    LOST_TITLE_RE = re.compile(r"借走道教典籍：(\S+?)和你给我的")
+
+    def lost_book_title(self):
+        """Learn which borrowed book is outstanding.
+
+        知客道长 only names it when handed a *different* scripture:
+        「你从我这里借走道教典籍：庄子·内篇「下卷」和你给我的…似乎不符！」
+        Returns the title, '' if nothing is outstanding, or None if unknown.
+        """
+        if not self.ensure_library():
+            return None
+        books = self.held_books()
+        if not books:
+            # borrow any volume, hand it back, then probe with a different one
+            for t in self.PAWN_BOOK_IDS:
+                out = self.send(f"jie {t}", wait=3.0, quiet=0.8)
+                if "递给你" in out:
+                    self.send("give zhuang zi to zhike", wait=3.0, quiet=0.8)
+                    return ""
+                if "先还上图书" in out:
+                    break
+            if not self.find_loose_book("庄子·"):
+                return None
+            books = self.held_books()
+        for name, bid in books:
+            out = self.send(f"give {bid} to zhike", wait=3.0, quiet=0.8)
+            c = clean(out)
+            m = self.LOST_TITLE_RE.search(c)
+            if m:
+                log(f"lost book title: {m.group(1)}")
+                return m.group(1)
+            if "归还了" in c:
+                return ""
+        return None
+
+    def _silver(self):
+        inv = self.inventory()
+        m = re.search(r"白银×(\d+)", inv)
+        v = int(m.group(1)) if m else 0
+        m = re.search(r"黄金×(\d+)", inv)
+        if m:
+            v += 100 * int(m.group(1))
+        return v
+
+    def _walk_checked(self, steps):
+        for d, expect in steps:
+            if not self.mv(d, expect):
+                log(f"replace route: '{d}' did not reach {expect} (at {self.where()})")
+                return False
+        return True
+
+    def replace_lost_book(self):
+        """Buy a replacement for the lost borrowed book at 襄阳当铺 and return it.
+
+        Needs >= 5 两白银, or a sellable 铁甲 (sold for 16 两). Returns True when
+        知客道长 accepts the replacement (borrowing unlocked again).
+        """
+        title = self.lost_book_title()
+        if title == "":
+            return True
+        if not title or title not in self.PAWN_BOOK_IDS:
+            log(f"replace: lost title unknown ({title!r})")
+            return False
+        inv = self.inventory()
+        if self._silver() < 5 and "铁甲(" not in inv:
+            if self.ensure_library():
+                self.mv("up"); self.mv("up")
+                self.send("get armor from skeleton", wait=3.0)
+                self.mv("down"); self.mv("down")
+            inv = self.inventory()
+            if self._silver() < 5 and "铁甲(" not in inv:
+                log("replace: no money and no 铁甲 to sell")
+                return False
+        out = self.send("travel 襄阳", wait=6.0, quiet=1.0)
+        time.sleep(10.0)
+        if self.where() != "客店":
+            log(f"replace: travel 襄阳 ended at {self.where()}")
+            return False
+        if not self._walk_checked([("w", "南街"), ("n", "城中心"), ("w", "西街"),
+                                   ("w", "西街"), ("n", "襄阳当铺")]):
+            return False
+        if self._silver() < 5:
+            out = self.send("sell armor", wait=3.0, quiet=0.8)
+            log(f"replace: sell armor: {' '.join(clean(out).split())[:80]}")
+        # Prefer the live shop listing id; fall back to the known id.
+        bid = self.PAWN_BOOK_IDS[title]
+        listing = clean(self.send("list zhuang zi", wait=4.0, quiet=0.8))
+        m = re.search(r"(im_\d+)\s*│" + re.escape(title), listing)
+        if m:
+            bid = m.group(1)
+        out = self.send(f"buy {bid}", wait=3.0, quiet=0.8)
+        log(f"replace: buy {title} ({bid}): {' '.join(clean(out).split())[:80]}")
+        if not any(n == title for n, _ in self.held_books()):
+            log("replace: purchase failed")
+            return False
+        if not self._walk_checked([("s", "西街"), ("w", "西街"), ("w", "襄阳西门"),
+                                   ("w", "乡间土路"), ("w", "乡间土路"), ("w", "乡间土路"),
+                                   ("w", "乡间土路"), ("nwu", "茅草坡"), ("n", "庙滩镇"),
+                                   ("nwu", "老君山"), ("nwd", "谷城县"), ("e", "渡口"),
+                                   ("nw", "青石大道"), ("nw", "青石大道"), ("nw", "青石大道"),
+                                   ("w", None), ("sw", "遇真宫")]):
+            return False
+        if not self._walk_checked([("w", "石阶"), ("swu", "进山门"), ("sw", "元和观"),
+                                   ("sw", "石阶"), ("su", "好汉坡"), ("se", "回龙观"),
+                                   ("swu", "石阶"), ("sw", "磨针井"), ("swu", "太子坡"),
+                                   ("nw", "石阶"), ("w", "石阶"), ("su", "石阶"),
+                                   ("su", None), ("se", "剑河桥")]):
+            return False
+        self.mv("w")
+        for _ in range(40):
+            r, ex, tail = self.look()
+            if r == "石阶" and "westup" in ex:
+                break
+            es = set(re.findall(r"[a-z]+", ex))
+            if r == "岩洞":
+                d = "out"
+            elif r == "剑河桥":
+                d = "w"
+            elif r == "上十八盘":
+                if "east" in es and "northwestup" in es:
+                    d = "nwu"
+                elif "southeastdown" in es and "south" in es and "enter" not in es:
+                    d = "s"
+                elif "enter" in es:
+                    d = "s"
+                elif "north" in es and "northwestup" in es:
+                    d = "nwu"
+                else:
+                    log(f"replace: unknown 上十八盘 exits {es}"); return False
+            else:
+                log(f"replace: unexpected room {r} in 上十八盘")
+                return False
+            self.mv(d)
+        if not self._walk_checked([("wu", "龙虎殿"), ("nu", "十方堂")]):
+            return False
+        if not self.go_library():
+            return False
+        for attempt in range(4):
+            out = self.send("give zhuang zi to zhike", wait=3.0, quiet=0.8)
+            c = " ".join(clean(out).split())
+            log(f"replace: give: {c[:120]}")
+            if "归还了借走" in c:
+                return True
+            if "不符" not in c:
+                break
+        return False
 
     def register_lost_book(self):
         """Ask 知客道长 to register a lost book ('ask zhike about 遗失').
@@ -728,59 +1011,58 @@ class Q:
         return "unknown"
 
     def read_page(self, n):
-        """Run 'page N' and parse the page.
-
-        Page layout (from session.log):
-            庄子·杂篇·庚桑楚(4)
-            ====...====
-            ==      <text>      ==
-            ====...====
-            庄子·杂篇「上卷」            第四页/总一百八十五页
-        Returns dict(chapter, section, page, total, text) or None.
-        """
+        """Run 'page N' and parse the page (see parse_page)."""
         for attempt in range(4):
-            out = self.send(f"page {n}", wait=3.5, quiet=0.8, until="诵经\\(chanting\\)")
+            out = self.send(f"page {n}", wait=3.5, quiet=0.8, until="诵经\(chanting\)")
             if "诵经(chanting)" not in out:
-                out += self.bot.wait_output(3.0, until="诵经\\(chanting\\)")
+                out += self.bot.wait_output(3.0, until="诵经\(chanting\)")
             c = clean(out)
             if "正忙" in c and "诵经(chanting)" not in c:
                 time.sleep(2.0)
                 continue
-            lines = c.splitlines()
-            start = None
-            for i, l in enumerate(lines):
-                if re.match(r"^\s*={10,}\s*$", l):
-                    start = i
-                    break
-            if start is None or start == 0:
+            info = parse_page(c, n)
+            if info is None:
                 if attempt < 3:
                     time.sleep(1.5)
                     continue
                 return None
-            head = None
-            for j in range(start - 1, -1, -1):
-                if lines[j].strip():
-                    head = lines[j].strip()
-                    break
-            hm = re.match(r"^(.+?)\((\d+)\)\s*$", head or "")
-            body = []
-            end = None
-            for k in range(start + 1, len(lines)):
-                if re.match(r"^\s*={10,}\s*$", lines[k]):
-                    end = k
-                    break
-                body.append(lines[k])
-            if not hm or end is None:
-                return None
-            text = "".join(body).replace("=", "")
-            text = re.sub(r"\s+", "", text)
-            pm = re.search(r"第([零一二三四五六七八九十百两\d]+)页/总([零一二三四五六七八九十百两\d]+)页",
-                           "\n".join(lines[end + 1:end + 3]))
-            page = self.cn_num(pm.group(1)) if pm else n
-            total = self.cn_num(pm.group(2)) if pm else None
-            return {"chapter": hm.group(1), "section": int(hm.group(2)),
-                    "page": page, "total": total, "text": text}
+            return info
         return None
+
+    def active_book(self):
+        """Title of the book that 'page' / 'l zhuang zi' / 'give zhuang zi' act on."""
+        info = self.read_page(1)
+        return info.get("book") if info else None
+
+    def drop_active_book(self, bid="zhuang zi"):
+        out = self.send(f"drop {bid}", wait=2.5, quiet=0.6)
+        c = " ".join(clean(out).split())
+        log(f"drop active book: {c[:80]}")
+        return "丢下" in c
+
+    def activate_book(self, book):
+        """Make 'page' open <book>.
+
+        Verified 2026-12-22: when several books share the id 'zhuang zi',
+        'page N' opens the most recently acquired one, and 'drop zhuang zi'
+        drops that same one. Inventory order is unrelated. So while the
+        opened book is not <book>, drop the opened one (only if <book> is
+        still carried). Returns True when page 1 shows <book>.
+        """
+        for _ in range(5):
+            info = self.read_page(1)
+            if not info:
+                return False
+            if info.get("book") == book:
+                return True
+            held = self.held_books()
+            if not any(n == book for n, _ in held):
+                log(f"activate_book: {book} not carried (opened {info.get('book')}, held {held})")
+                return False
+            log(f"activate_book: page opens {info.get('book')} instead of {book}; dropping it")
+            if not self.drop_active_book():
+                return False
+        return self.active_book() == book
 
     def book_chapters(self):
         out = self.send("l zhuang zi", wait=3.0, quiet=0.8)
@@ -789,52 +1071,88 @@ class Q:
             return []
         return [x.strip() for x in re.split(r"[、，,]", m.group(1)) if x.strip()]
 
-    def find_section(self, chapter, section):
-        """Locate the book page whose header is '<chapter>(<section>)' by binary search."""
+    def find_section(self, chapter, section, book=None):
+        """Locate the page whose header is '<chapter>(<section>)'.
+
+        Fast path: inside the target chapter the page offset equals the
+        section offset, so one probe usually hits. Otherwise binary search
+        on (chapter order, section); once a probe lands in the target
+        chapter, jump by the section difference. Typically 2-4 probes.
+        """
+        t0 = time.time()
+        if book and not self.activate_book(book):
+            log(f"songjing: cannot open {book}")
+            return None
         first = self.read_page(1)
         if not first or not first.get("total"):
             log("songjing: cannot read page 1 of the book")
             return None
+        if book and first.get("book") and first["book"] != book:
+            log(f"songjing: opened {first['book']} instead of {book}")
+            return None
         chapters = self.book_chapters()
         short = chapter.split("·")[-1]
+        if chapters and short not in chapters:
+            log(f"songjing: {short} not in this book ({first.get('book')}: {chapters})")
+            return None
+        total = first["total"]
+        cache = {1: first}
+        probes = [1]
+
+        def get(p):
+            if p not in cache:
+                cache[p] = self.read_page(p)
+                probes.append(p)
+            return cache[p]
+
+        def hit(info):
+            return bool(info) and info["chapter"].split("·")[-1] == short and info["section"] == section
+
+        def done(info):
+            log(f"songjing: found {short}({section}) at page {info['page']} after {len(probes)} reads {probes} in {time.time()-t0:.1f}s")
+            return info
+
+        if hit(first):
+            return done(first)
 
         def key(info):
             ch = info["chapter"].split("·")[-1]
-            if chapters and ch in chapters and short in chapters:
-                ci, ti = chapters.index(ch), chapters.index(short)
-            elif ch == short:
-                ci = ti = 0
-            else:
-                # unknown order: fall back to name comparison only for equality
-                return None
-            return (ci, info["section"]), (ti, section)
+            if chapters and ch in chapters:
+                return (chapters.index(ch), info["section"])
+            if ch == short:
+                return (0, info["section"])
+            return None
 
-        cache = {1: first}
-        lo, hi = 1, first["total"]
-        probes = 0
-        while lo <= hi and probes < 16:
-            mid = (lo + hi) // 2
-            info = cache.get(mid) or self.read_page(mid)
-            probes += 1
-            if not info:
-                log(f"songjing: page {mid} unreadable")
-                return None
-            cache[mid] = info
-            if info["chapter"].split("·")[-1] == short and info["section"] == section:
-                return info
-            kk = key(info)
-            if kk is None:
+        tkey = (chapters.index(short), section) if chapters and short in chapters else (0, section)
+        lo, hi = 1, total
+        cur = first
+        for _ in range(14):
+            if hit(cur):
+                return done(cur)
+            k = key(cur)
+            if k is None:
                 break
-            if kk[0] < kk[1]:
-                lo = mid + 1
+            if k < tkey:
+                lo = max(lo, cur["page"] + 1)
             else:
-                hi = mid - 1
-        # Fallback: linear scan (bounded) in case chapter order was unknown.
-        for p in range(1, min(first["total"], 200) + 1):
-            info = cache.get(p) or self.read_page(p)
-            if info and info["chapter"].split("·")[-1] == short and info["section"] == section:
-                return info
-        log(f"songjing: section {chapter}({section}) not found in book")
+                hi = min(hi, cur["page"] - 1)
+            if lo > hi:
+                break
+            est = estimate_page(cur, chapters, short, section)
+            nxt = est if est is not None and lo <= est <= hi and est != cur["page"] else (lo + hi) // 2
+            if nxt in cache and not (lo <= nxt <= hi):
+                break
+            cur = get(nxt)
+            if not cur:
+                log(f"songjing: page {nxt} unreadable")
+                return None
+        # bounded fallback: scan only the remaining window, never the whole book blindly
+        if hi - lo <= 12:
+            for p in range(lo, hi + 1):
+                info = get(p)
+                if hit(info):
+                    return done(info)
+        log(f"songjing: section {chapter}({section}) not found in book (reads {probes}, window {lo}-{hi})")
         return None
 
     def go_chant_place(self, place):
@@ -895,6 +1213,14 @@ class Q:
         log(f"songjing: book={book} chapter={chapter}({section}) place={place} exp={exp}")
 
         held = self.held_books()
+        if held and not self.ensure_library():
+            return self.songjing_abort("songjing: library route failed")
+        if held:
+            # Return an outstanding borrowed book and drop loose copies, so no
+            # other book with the same id can shadow the one we borrow next.
+            log(f"songjing: clearing carried books {held} before borrowing")
+            self.return_books()
+            held = self.held_books()
         borrowed = any(name == book for name, _ in held)
         if exp < 2000 and not borrowed:
             if self.go_library() and self.find_loose_book(book):
@@ -912,19 +1238,25 @@ class Q:
             out = self.send(f"jie {book}", wait=3.0, quiet=0.8)
             log(f"jie: {' '.join(clean(out).split())[:120]}")
             if "先还上图书" in out:
-                if self.held_books():
-                    self.return_books()
+                # An earlier borrowed book was lost. 知客道长 only registers the
+                # loss with enough sect contribution (门忠; ours stayed 0 because
+                # 冲虚 newbie quests did not raise it). Two ways around it:
+                # use a loose copy of the requested book from floors 2-4, or buy
+                # a replacement of the lost title at 襄阳当铺 and hand it in.
+                reg = self.register_lost_book()
+                if reg == "ok":
                     out = self.send(f"jie {book}", wait=3.0, quiet=0.8)
-                    log(f"jie retry: {' '.join(clean(out).split())[:120]}")
+                    log(f"jie after registration: {' '.join(clean(out).split())[:120]}")
+                if "先还上图书" in out and self.find_loose_book(book):
+                    log(f"songjing: using loose copy of {book} instead of borrowing")
+                    out = ""
+                elif "先还上图书" in out and self.replace_lost_book():
+                    out = self.send(f"jie {book}", wait=3.0, quiet=0.8)
+                    log(f"jie after replacement: {' '.join(clean(out).split())[:120]}")
+                    if "先还上图书" in out and self.find_loose_book(book):
+                        out = ""
                 if "先还上图书" in out:
-                    reg = self.register_lost_book()
-                    if reg == "ok":
-                        out = self.send(f"jie {book}", wait=3.0, quiet=0.8)
-                        log(f"jie after registration: {' '.join(clean(out).split())[:120]}")
-                    if "先还上图书" in out:
-                        # Lost book not registered (needs more sect contribution):
-                        # cancel so 炼丹/阵法 can earn contribution meanwhile.
-                        return self.songjing_abort(f"songjing: lost book not registered ({reg})")
+                    return self.songjing_abort(f"songjing: lost book not registered ({reg})")
             if "2000" in out:
                 return self.songjing_abort("songjing: borrow service locked")
             borrowed = any(name == book for name, _ in self.held_books())
@@ -935,7 +1267,7 @@ class Q:
             log(f"songjing: place {place} is not a verified safe temple room; skipping quest")
             return self.songjing_abort(f"songjing: unsafe/unmapped place {place}")
 
-        info = self.find_section(chapter, section)
+        info = self.find_section(chapter, section, book)
         if not info or not info.get("text"):
             return self.songjing_abort("songjing: target page not found")
         log(f"songjing: target {info['chapter']}({info['section']}) = book page {info['page']}, {len(info['text'])} chars")
@@ -948,10 +1280,12 @@ class Q:
             return self.songjing_abort(f"songjing: hostile NPC at {place}")
         self.chant(info["page"], info["text"])
 
+        # Loose/kept copies that are not the outstanding borrowed book are
+        # refused by 知客道长 ("似乎不符"); keep them for later 诵经 quests.
         self.return_books()
         self.to_shifang()
         o = self.turnin()
-        if "奖励" in o or "完成" in o:
+        if "奖励" in o or "非常出色地完成了诵经" in o:
             self.stats["songjing"] += 1
             return True
         log("songjing: turn-in not accepted; cancelling")
