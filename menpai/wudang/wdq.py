@@ -425,6 +425,10 @@ class Q:
             idx = out.rfind(marker)
             if idx != -1:
                 out = out[idx:]
+                # Drop trailing output triggered by another player talking to 冲虚道长
+                m_other = re.search(r"\n[^\n]*?(?<!你)向冲虚道长打听", out)
+                if m_other:
+                    out = out[:m_other.start()]
             return out
         return out
 
