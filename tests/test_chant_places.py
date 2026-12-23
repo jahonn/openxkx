@@ -98,7 +98,7 @@ class ChantPlaceTests(unittest.TestCase):
             self.assertIn(room, wdq.Q.SAFE_CHANT_PLACES)
 
     def test_unreachable_places_documented_and_not_safe(self):
-        for room in ("后殿", "竹林小院", "三天门"):
+        for room in ("后殿", "竹林小院", "三天门", "隐仙岩", "大阳坡"):
             self.assertIn(room, wdq.Q.UNREACHABLE_CHANT_PLACES)
             self.assertNotIn(room, wdq.Q.SAFE_CHANT_PLACES)
 

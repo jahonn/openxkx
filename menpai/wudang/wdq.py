@@ -768,6 +768,8 @@ class Q:
         "小屋": "north of 竹林小院, same block at 北侧门",
         "后殿": "northwest of 五老峰 past 南天门/飞升岩; 土匪 attack on sight (华阳岩)",
         "两仪殿": "next to 后殿, same 土匪 area",
+        "隐仙岩": "northwest past 华阳岩/山寨 in the hostile 土匪 area",
+        "大阳坡": "far eastern mountain trail past 九曲黄河墙/八仙观 (~16 rooms outside temple, unverified)",
         "三天门": "summit route past 二天门/巨岩 toward 金顶; cliff climbs need high dodge",
     }
     BOOK_RE = re.compile(r"([^\s│()]+?)\((Zhuang zi|Jing|Dao de jing|Daojing)\)", re.I)
