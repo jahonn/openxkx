@@ -239,11 +239,19 @@ class SolveTests(unittest.TestCase):
         self.assertEqual(bot.sent, ["fullme", "fullme 名帅", "fullme 名师"])
         self.assertEqual(len(calls), 2)
 
-    def test_wrong_twice_gives_up(self):
-        bot = FakeBot([MUD_ISSUE, WRONG, WRONG])
-        ok, _, _ = self.solve(bot, ["甲", "乙"])
+    def test_wrong_three_times_gives_up(self):
+        # The game allows 3 wrong answers ("可以再试两次"); the 3rd wrong one ends it with 太遗憾.
+        bot = FakeBot([MUD_ISSUE, WRONG, WRONG, "太遗憾了。\n"])
+        ok, _, _ = self.solve(bot, ["甲", "乙", "丙"])
         self.assertFalse(ok)
+        self.assertEqual(bot.sent, ["fullme", "fullme 甲", "fullme 乙", "fullme 丙"])
         self.assertEqual(fullme.solve_fullme.last_status, "failed")
+
+    def test_third_attempt_can_succeed(self):
+        bot = FakeBot([MUD_ISSUE, WRONG, WRONG, SUCCESS])
+        ok, _, _ = self.solve(bot, ["甲", "乙", "丙"])
+        self.assertTrue(ok)
+        self.assertEqual(bot.sent[-1], "fullme 丙")
 
     def test_cooldown(self):
         bot = FakeBot(["你刚刚用过这个命令不久，还要14分钟7秒才能再用。"])

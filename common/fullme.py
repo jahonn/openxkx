@@ -22,6 +22,7 @@ CLI:
 """
 import base64
 import inspect
+import io
 import shutil
 import html as html_lib
 import json
@@ -268,6 +269,139 @@ def fetch_captcha(page_url, frames=3, interval=0.4, getter=None, sleep=time.slee
     return out, "\n".join(merged)
 
 
+# ---------------------------------------------------------------- colour rules
+# Some fullme prompts add a colour rule, e.g. "本次fullme请输入只含晚霞颜色的字。"
+# Observed rules (2026-12-24): 只包括大红色 / 留下来蓝颜色 / 忽略纯黑色 / 仅有大海颜色 /
+# 不包括红色 / 只留下黑色 / 只含晚霞颜色 / 不包括深墨色.
+COLOR_WORDS = (
+    ("晚霞", "red"), ("朝霞", "red"), ("大红", "red"), ("朱红", "red"), ("赤", "red"), ("红", "red"),
+    ("大海", "blue"), ("海蓝", "blue"), ("天蓝", "blue"), ("蓝", "blue"),
+    ("深墨", "black"), ("纯黑", "black"), ("墨", "black"), ("黑", "black"),
+    ("草绿", "green"), ("绿", "green"),
+)
+COLOR_CN = {"red": "红色", "blue": "蓝色", "black": "黑色/深墨色", "green": "绿色"}
+COLOR_EN = {"red": "RED", "blue": "BLUE", "black": "BLACK / dark ink", "green": "GREEN"}
+_RULE_RE = re.compile(r"请输入([^。\n]{1,20}?)的字")
+_EXCLUDE_WORDS = ("不包括", "忽略", "不含", "除去", "去掉", "排除", "不要", "除了", "避开", "避免", "略过", "跳过")
+_INCLUDE_WORDS = ("只含", "仅有", "只有", "只包括", "只留下", "留下来", "留下", "只留", "仅含", "仅包括", "仅留下", "包含")
+
+
+def parse_color_rule(mud_hint=None, page_hint=None):
+    """Return (mode, color) for a colour-selection hint, or None.
+
+    mode is "include" (answer uses only characters of that colour) or
+    "exclude" (answer uses every character except those of that colour).
+    The MUD output is consulted first; the page text is a fallback.
+    """
+    for text in (mud_hint or "", page_hint or ""):
+        for m in _RULE_RE.finditer(text):
+            phrase = m.group(1)
+            color = None
+            for word, c in COLOR_WORDS:
+                if word in phrase:
+                    color = c
+                    break
+            if not color:
+                continue
+            if any(w in phrase for w in _EXCLUDE_WORDS):
+                return "exclude", color
+            if any(w in phrase for w in _INCLUDE_WORDS):
+                return "include", color
+    return None
+
+
+def _ink_class(r, g, b):
+    # Pale tinted backgrounds (e.g. pink 240,205,201) differ by about 35-40,
+    # while coloured ink differs by 150+, so require a clear margin.
+    if r - max(g, b) >= 60 and r >= 80:
+        return "red"
+    if b - max(r, g) >= 60:
+        return "blue"
+    if g - max(r, b) >= 60:
+        return "green"
+    if max(r, g, b) - min(r, g, b) < 45 and max(r, g, b) < 140:
+        return "black"
+    return None
+
+
+def color_views(images, rule, scale=3, max_frames=3):
+    """Build colour-filtered views for a colour rule.
+
+    Returns a list of (label, png_bytes). For each of up to max_frames frames:
+      - include rule: one view keeping only the ink of the requested colour;
+      - exclude rule: one view with the excluded colour removed (other ink kept).
+    Plus one view per frame with the requested colour in its own colour and all
+    other ink drawn light grey, so positions stay readable.
+    Returns [] if Pillow is unavailable or images cannot be decoded.
+    """
+    try:
+        from PIL import Image
+    except Exception:
+        return []
+    mode, color = rule
+    views = []
+    for idx, data in enumerate(images[:max_frames], 1):
+        try:
+            im = Image.open(io.BytesIO(data)).convert("RGB")
+        except Exception:
+            continue
+        W, H = im.size
+        px = im.load()
+        sel = Image.new("L", (W, H), 255)
+        hi = Image.new("RGB", (W, H), "white")
+        qs, qh = sel.load(), hi.load()
+        for y in range(H):
+            for x in range(W):
+                k = _ink_class(*px[x, y])
+                if k is None:
+                    continue
+                if k == color:
+                    qh[x, y] = px[x, y]
+                    if mode == "include":
+                        qs[x, y] = 0
+                else:
+                    qh[x, y] = (205, 205, 205)
+                    if mode == "exclude":
+                        qs[x, y] = 0
+        sel = sel.resize((W * scale, H * scale), Image.LANCZOS)
+        hi = hi.resize((W * scale, H * scale), Image.LANCZOS)
+        b1, b2 = io.BytesIO(), io.BytesIO()
+        sel.save(b1, "PNG")
+        hi.save(b2, "PNG")
+        if mode == "include":
+            views.append(("Frame %d, ONLY the %s ink kept (black on white, enlarged %dx)"
+                          % (idx, COLOR_EN[color].split(" /")[0], scale), b1.getvalue()))
+        else:
+            views.append(("Frame %d, the %s ink REMOVED, all other ink kept (black on white, enlarged %dx)"
+                          % (idx, COLOR_EN[color].split(" /")[0], scale), b1.getvalue()))
+        views.append(("Frame %d, %s ink in its own colour, all other ink light grey (enlarged %dx)"
+                      % (idx, COLOR_EN[color].split(" /")[0], scale), b2.getvalue()))
+    return views
+
+
+def color_rule_text(rule):
+    mode, color = rule
+    cn = COLOR_CN[color]
+    if mode == "include":
+        rule_cn = "只输入%s的字：答案只能包含%s墨水写的汉字，其他颜色的汉字都是干扰字。" % (cn, cn)
+        rule_en = ("The answer contains ONLY the Chinese characters drawn in %s ink, in left-to-right order. "
+                   "Characters in any other ink colour are distractors and must NOT be included." % COLOR_EN[color])
+    else:
+        rule_cn = "输入不包括%s的字：答案包含除%s以外所有颜色的汉字，%s的汉字不要。" % (cn, cn, cn)
+        rule_en = ("The answer contains ALL Chinese characters EXCEPT those drawn in %s ink, in left-to-right order. "
+                   "%s characters must NOT be included." % (COLOR_EN[color], COLOR_EN[color]))
+    return ("\n\n=== COLOUR RULE FOR THIS CAPTCHA / 本次颜色规则 ===\n"
+            + rule_cn + "\n" + rule_en + "\n"
+            "After the original frames, extra colour-filtered views of the same frames are attached "
+            "(each preceded by a label). Use them to decide which characters have which ink colour, "
+            "and use the original frames to read the shapes.\n"
+            "Small coloured doodles (circles, triangles, scribbles), pinyin letters and latin letters are noise, not characters. "
+            "Characters may be rotated. Include EVERY target character, even one partly cut off at the left or right edge "
+            "of the image or partly overlapped by another character. Do not drop a target character and do not add distractors.\n"
+            "颜色过滤图已附在原图之后。小的彩色涂鸦、拼音和拉丁字母是干扰。目标字可能被旋转、被遮挡或在图片边缘被截断，"
+            "也要包含进去。不要漏掉目标字，也不要加入其他颜色的干扰字。")
+
+
 # ---------------------------------------------------------------- gemini
 def sanitize_answer(text):
     """Keep only Chinese characters from the model reply."""
@@ -308,10 +442,20 @@ def build_request_body(images, mud_hint=None, page_hint=None, previous_wrong=Non
                  "output a DIFFERENT answer; do NOT repeat any rejected answer.\n"
                  "以上答案之前提交过，被游戏判定为错误。请重新仔细观察图片和提示（包括括号、旋转、提示规则和形近字），"
                  "给出不同的答案，不要重复已拒绝的答案。")
+    rule = parse_color_rule(mud_hint, page_hint)
+    views = color_views(images, rule) if rule else []
+    if rule:
+        text += color_rule_text(rule)
+        if not views:
+            text += "\n(Colour-filtered views are unavailable; judge ink colours from the original frames.)\n"
     parts = [{"text": text}]
     for img in images:
         parts.append({"inline_data": {"mime_type": _mime(img),
                                       "data": base64.b64encode(img).decode("ascii")}})
+    for label, png in views:
+        parts.append({"text": label})
+        parts.append({"inline_data": {"mime_type": "image/png",
+                                      "data": base64.b64encode(png).decode("ascii")}})
     body = {
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"temperature": 0, "maxOutputTokens": max_output_tokens},
@@ -608,7 +752,7 @@ def _call_recognizer(recognizer, images, api_key, mud_hint, page_hint, previous_
             return recognizer(images)
 
 
-def solve_fullme(bot, frames=3, max_submit=2, fetcher=None, recognizer=None, api_key=None, debug_dir=None):
+def solve_fullme(bot, frames=3, max_submit=3, fetcher=None, recognizer=None, api_key=None, debug_dir=None):
     """Run one fullme and answer it with Gemini.
 
     Returns True on success ("你突然感到精神一振"). Never raises for expected
