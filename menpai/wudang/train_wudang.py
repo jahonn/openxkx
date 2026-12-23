@@ -59,6 +59,175 @@ def teacher_missing(text):
     return bool(TEACHER_MISSING_RE.search(text or ""))
 
 
+# ---------------------------------------------------------------- fullme
+# The trainer solves fullme captchas itself (Gemini, via common.fullme), so it no
+# longer depends on an hourly inspection. Checks only run at safe points between
+# commands (top of a learn/dazuo round, after waking up), never while asleep or
+# while a dazuo is in progress.
+try:
+    from common import fullme as fullme_mod
+except Exception:  # pragma: no cover - solver unavailable: keep training
+    fullme_mod = None
+
+FULLME_PERIOD = float(os.environ.get("OPENXKX_FULLME_PERIOD", 15 * 60 + 30))  # <5M: refill every 15 min
+FULLME_CHECK_GAP = 20.0          # seconds between session.log scans
+FULLME_FAIL_WAIT = 5 * 60        # after a failed solve
+FULLME_COOLDOWN_WAIT = 15 * 60   # after the game reports its own cooldown
+FULLME_STATE = os.path.join(BASE_DIR, "fullme_train.state")
+SESSION_LOG = os.path.join(BASE_DIR, "session.log")
+
+LOW_ACTIVITY_TEXT = "活跃度已经偏低"
+FULLME_SUCCESS_TEXT = "精神一振"
+FULLME_PENDING_TEXT = "之前请求的fullme还没有完成"
+_LOG_TS_RE = re.compile(r"^>>> \[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] (.*)")
+
+_fm = {
+    "offset": None,        # bytes of session.log already scanned
+    "last_success": None,  # epoch of last 精神一振 (persisted)
+    "next_try": 0.0,       # backoff after failures
+    "last_check": 0.0,
+    "need": None,          # reason string when a captcha must be solved
+    "failures": 0,
+}
+
+
+def _fm_load_state():
+    try:
+        with open(FULLME_STATE, encoding="utf-8") as f:
+            v = float(f.read().strip())
+            if _fm["last_success"] is None or v > _fm["last_success"]:
+                _fm["last_success"] = v
+    except (OSError, ValueError):
+        pass
+
+
+def _fm_save_state():
+    try:
+        tmp = FULLME_STATE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(str(_fm["last_success"] or 0))
+        os.replace(tmp, FULLME_STATE)
+    except OSError:
+        pass
+
+
+def fullme_scan_text(text, now=None):
+    """Update watcher state from new session.log text. Pure apart from _fm."""
+    now = time.time() if now is None else now
+    stamp = now
+    for line in (text or "").splitlines():
+        m = _LOG_TS_RE.match(line.strip())
+        if m:
+            try:
+                stamp = time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"))
+            except ValueError:
+                stamp = now
+            continue
+        if line.lstrip().startswith("【"):
+            continue  # other players' chat
+        if FULLME_SUCCESS_TEXT in line:
+            _fm["last_success"] = max(_fm["last_success"] or 0, stamp)
+            _fm["need"] = None
+            _fm_save_state()
+        elif "fullme.pkuxkx.net/robot.php" in line:
+            _fm["need"] = _fm["need"] or "captcha link seen"
+        elif FULLME_PENDING_TEXT in line:
+            _fm["need"] = _fm["need"] or "unfinished fullme"
+        elif LOW_ACTIVITY_TEXT in line:
+            _fm["need"] = _fm["need"] or "low activity notice"
+        elif "太遗憾了" in line:
+            # captcha abandoned; it can be requested again later
+            if _fm["need"] in ("captcha link seen", "unfinished fullme"):
+                _fm["need"] = None
+
+
+def _fm_read_new():
+    try:
+        size = os.path.getsize(SESSION_LOG)
+    except OSError:
+        return
+    if _fm["offset"] is None:
+        # First scan: look back a little so a captcha issued just before a restart is noticed.
+        _fm["offset"] = max(0, size - 400000)
+    if size < _fm["offset"]:
+        _fm["offset"] = 0
+    if size == _fm["offset"]:
+        return
+    with open(SESSION_LOG, "rb") as f:
+        f.seek(_fm["offset"])
+        data = f.read()
+    _fm["offset"] += len(data)
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", data.decode("utf-8", "replace"))
+    fullme_scan_text(text)
+
+
+def fullme_due(now=None):
+    """Reason to run the solver now, or None."""
+    now = time.time() if now is None else now
+    if now < _fm["next_try"]:
+        return None
+    if _fm["need"]:
+        return _fm["need"]
+    last = _fm["last_success"]
+    if last is None:
+        _fm["last_success"] = now  # unknown history: start the 15 min clock now
+        _fm_save_state()
+        return None
+    if now - last >= FULLME_PERIOD:
+        return "periodic (last success %d min ago)" % int((now - last) // 60)
+    return None
+
+
+def maybe_fullme(bot, solver=None):
+    """Safe-point hook: solve fullme when needed. Never raises; never blocks training long."""
+    if fullme_mod is None and solver is None:
+        return False
+    if getattr(bot, "asleep", False):
+        return False
+    now = time.time()
+    try:
+        if now - _fm["last_check"] >= FULLME_CHECK_GAP or _fm["offset"] is None:
+            _fm["last_check"] = now
+            if _fm["last_success"] is None:
+                _fm_load_state()
+            _fm_read_new()
+        reason = fullme_due()
+        if not reason:
+            return False
+        log(f"fullme: solving ({reason})")
+        solve = solver or fullme_mod.solve_fullme
+        try:
+            ok = bool(solve(bot))
+        except Exception as e:
+            ok = False
+            if fullme_mod:
+                fullme_mod.solve_fullme.last_status = "error"
+            log(f"fullme: solver error {type(e).__name__}")
+        status = getattr(fullme_mod.solve_fullme, "last_status", None) if fullme_mod else None
+        _fm_read_new()
+        if ok:
+            log("fullme: solved automatically")
+            _fm["need"] = None
+            _fm["failures"] = 0
+            _fm["last_success"] = max(_fm["last_success"] or 0, time.time())
+            _fm_save_state()
+            return True
+        _fm["failures"] += 1
+        wait = FULLME_COOLDOWN_WAIT if status == "cooldown" else FULLME_FAIL_WAIT
+        if status == "nokey":
+            wait = 60 * 60
+        _fm["next_try"] = time.time() + wait
+        if status == "cooldown" and not _fm["need"]:
+            # periodic attempt hit the game cooldown: count from now
+            _fm["last_success"] = time.time()
+        log(f"fullme: not solved (status={status}); training continues, retry in {int(wait // 60)} min")
+        return False
+    except Exception as e:
+        log(f"fullme: check error {type(e).__name__}; training continues")
+        _fm["next_try"] = time.time() + FULLME_FAIL_WAIT
+        return False
+
+
 def ensure_at_zixiao(bot):
     """Ensure online and standing in 紫霄殿."""
     if not bot.ensure_online():
@@ -140,7 +309,9 @@ def safe_sleep(bot, maxwait=80):
     time.sleep(0.8)
     for d in BACK_FROM_BED:
         bot.send(d, wait=2.5, quiet=0.5)
-    return ensure_at_zixiao(bot)
+    ok = ensure_at_zixiao(bot)
+    maybe_fullme(bot)  # awake and back in 紫霄殿: safe point
+    return ok
 
 
 def check_supply(bot, force_food=False):
@@ -221,6 +392,7 @@ def do_dazuo(bot, target_neili=100, max_rounds=300):
     check_supply(bot)
     no_gain = 0
     for r in range(1, max_rounds + 1):
+        maybe_fullme(bot)
         st = bot.hpbrief()
         if not st:
             time.sleep(2.0)
@@ -301,6 +473,7 @@ def do_learn_skills(bot, targets):
 
         fails = 0
         for rnd in range(1, 1200):
+            maybe_fullme(bot)
             if rnd % 12 == 0:
                 check_supply(bot)
 
@@ -389,6 +562,7 @@ def main():
     if not ensure_at_zixiao(bot):
         log("Cannot connect/login or reach 紫霄殿!")
         sys.exit(1)
+    maybe_fullme(bot)
 
     if mode == "dazuo":
         tgt = int(sys.argv[2]) if len(sys.argv) > 2 else 100

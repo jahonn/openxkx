@@ -8,3 +8,4 @@ account.json
 __pycache__/
 *.pyc
 .env
+fullme_train.state*
