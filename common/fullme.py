@@ -11,7 +11,9 @@ Only the Python standard library is used.
 
 Configuration (environment first, then <OPENXKX_DIR or repo root>/.env):
   GEMINI_API_KEY          Google AI Studio API key (required for recognition)
-  OPENXKX_GEMINI_MODEL    model name (default: gemini-3.1-flash-lite)
+  OPENXKX_GEMINI_MODEL    model name for the first attempt (default: gemini-3.1-flash-lite)
+  GEMINI_RETRY_MODEL      stronger model tried first on a retry after a rejected
+                          answer (default: gemini-3-flash-preview; small daily free quota)
 
 CLI:
   python3 common/fullme.py --test-images a.jpg [b.jpg ...]   recognize local images
@@ -38,6 +40,17 @@ if REPO_ROOT not in sys.path:
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 # Tried in order when the chosen model is unavailable (404), rate limited (429) or overloaded (503).
 FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash")
+# Retry chain, used after the game rejected an answer ("previous_wrong" non-empty):
+#   1. GEMINI_RETRY_MODEL (default RETRY_MODEL), raised output limit and timeout
+#   2. the first-attempt model with high thinking, raised output limit and timeout
+#   3. gemini-3.5-flash-lite with the standard settings
+# A candidate that errors, returns nothing, or repeats a rejected answer is skipped.
+RETRY_MODEL = "gemini-3-flash-preview"
+RETRY_LAST_MODEL = "gemini-3.5-flash-lite"
+RETRY_MAX_OUTPUT_TOKENS = 4096
+RETRY_TIMEOUT = 30
+DEFAULT_MAX_OUTPUT_TOKENS = 2048
+HIGH_THINKING = {"thinkingLevel": "high"}
 API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 UA = "Mozilla/5.0 (openxkx fullme solver)"
 
@@ -113,7 +126,7 @@ def load_env(data_dir=None):
             cfg.update(parse_env_text(f.read()))
     except OSError:
         pass
-    for k in ("GEMINI_API_KEY", "OPENXKX_GEMINI_MODEL"):
+    for k in ("GEMINI_API_KEY", "OPENXKX_GEMINI_MODEL", "GEMINI_RETRY_MODEL"):
         if os.environ.get(k):
             cfg[k] = os.environ[k]
     return cfg
@@ -125,6 +138,10 @@ def get_api_key(data_dir=None):
 
 def get_model(data_dir=None):
     return (load_env(data_dir).get("OPENXKX_GEMINI_MODEL") or "").strip() or DEFAULT_MODEL
+
+
+def get_retry_model(data_dir=None):
+    return (load_env(data_dir).get("GEMINI_RETRY_MODEL") or "").strip() or RETRY_MODEL
 
 
 # ---------------------------------------------------------------- images
@@ -262,7 +279,8 @@ def _mime(img):
     return "image/jpeg"
 
 
-def build_request_body(images, mud_hint=None, page_hint=None, previous_wrong=None):
+def build_request_body(images, mud_hint=None, page_hint=None, previous_wrong=None,
+                       max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS, thinking=None):
     text = PROMPT
     text += "\n\n--- MUD output of the fullme command (may contain a rule/hint) ---\n"
     text += (mud_hint or "").strip() or "(none)"
@@ -281,10 +299,13 @@ def build_request_body(images, mud_hint=None, page_hint=None, previous_wrong=Non
     for img in images:
         parts.append({"inline_data": {"mime_type": _mime(img),
                                       "data": base64.b64encode(img).decode("ascii")}})
-    return {
+    body = {
         "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {"temperature": 0, "maxOutputTokens": 2048},
+        "generationConfig": {"temperature": 0, "maxOutputTokens": max_output_tokens},
     }
+    if thinking:
+        body["generationConfig"]["thinkingConfig"] = dict(thinking)
+    return body
 
 
 def parse_gemini_response(data):
@@ -302,11 +323,12 @@ def parse_gemini_response(data):
 
 
 def recognize(images, api_key=None, model=None, timeout=40, opener=None, mud_hint=None, page_hint=None,
-              fallbacks=None, previous_wrong=None):
+              fallbacks=None, previous_wrong=None, retry=False, log=None):
     """Ask Gemini to read the captcha. Returns sanitized Chinese characters ('' if none).
 
     previous_wrong: answers already rejected by the game; the model is told to
-    look again and not repeat them.
+    look again and not repeat them. When previous_wrong is non-empty or
+    retry=True, the retry chain is used (see recognize_retry).
 
     The API key is sent only in the x-goog-api-key header and never included in
     errors or logs. If the model is unavailable, rate limited or overloaded,
@@ -317,6 +339,9 @@ def recognize(images, api_key=None, model=None, timeout=40, opener=None, mud_hin
         raise FullmeError("GEMINI_API_KEY not set")
     if not images:
         raise FullmeError("no captcha images")
+    if retry or any(previous_wrong or []):
+        return recognize_retry(images, api_key=api_key, model=model, opener=opener, mud_hint=mud_hint,
+                               page_hint=page_hint, previous_wrong=previous_wrong, log=log)
     model = model or get_model()
     chain = [model] + [m for m in (FALLBACK_MODELS if fallbacks is None else fallbacks) if m != model]
     last = None
@@ -330,9 +355,11 @@ def recognize(images, api_key=None, model=None, timeout=40, opener=None, mud_hin
     raise last
 
 
-def _recognize_once(images, api_key, model, timeout, opener, mud_hint, page_hint, previous_wrong=None):
+def _recognize_once(images, api_key, model, timeout, opener, mud_hint, page_hint, previous_wrong=None,
+                    max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS, thinking=None):
     url = API_URL.format(model=urllib.parse.quote(model, safe="-._"))
-    body = json.dumps(build_request_body(images, mud_hint, page_hint, previous_wrong)).encode("utf-8")
+    body = json.dumps(build_request_body(images, mud_hint, page_hint, previous_wrong,
+                                         max_output_tokens, thinking)).encode("utf-8")
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": "application/json",
         "x-goog-api-key": api_key,
@@ -350,8 +377,60 @@ def _recognize_once(images, api_key, model, timeout, opener, mud_hint, page_hint
             pass
         raise FullmeError(("gemini HTTP %s %s" % (e.code, msg)).strip().replace(api_key, "***"))
     except (urllib.error.URLError, OSError) as e:
-        raise FullmeError("gemini request failed: " + type(e).__name__)
+        reason = getattr(e, "reason", None)
+        name = type(reason).__name__ if isinstance(reason, BaseException) else type(e).__name__
+        raise FullmeError("gemini request failed: " + name)
     return sanitize_answer(parse_gemini_response(raw))
+
+
+def retry_candidates(model=None, retry_model=None):
+    """Ordered retry chain as (label, model, max_output_tokens, timeout, thinking) tuples."""
+    base = model or get_model()
+    return [
+        ("retry-strong", retry_model or get_retry_model(), RETRY_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, None),
+        ("retry-thinking", base, RETRY_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, HIGH_THINKING),
+        ("retry-lite", RETRY_LAST_MODEL, DEFAULT_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, None),
+    ]
+
+
+def recognize_retry(images, api_key=None, model=None, opener=None, mud_hint=None, page_hint=None,
+                    previous_wrong=None, retry_model=None, log=None):
+    """Recognition for a retry after the game rejected an answer.
+
+    Tries the retry chain in order and returns the first answer that is
+    non-empty and not in previous_wrong. Candidates that error (429 quota,
+    503, timeout, ...), return nothing, or repeat a rejected answer are
+    skipped. If every candidate fails, the last rejected/empty answer is
+    returned (the caller will not submit it); if all candidates errored, the
+    last FullmeError is raised.
+    """
+    api_key = api_key or get_api_key()
+    if not api_key:
+        raise FullmeError("GEMINI_API_KEY not set")
+    if not images:
+        raise FullmeError("no captcha images")
+    rejected = set(w for w in (previous_wrong or []) if w)
+    last_answer, last_err, got_answer = None, None, False
+    for label, m, tokens, timeout, thinking in retry_candidates(model, retry_model):
+        try:
+            ans = _recognize_once(images, api_key, m, timeout, opener, mud_hint, page_hint,
+                                  previous_wrong, tokens, thinking)
+        except FullmeError as e:
+            last_err = e
+            if log:
+                log("%s (%s) failed: %s" % (label, m, e))
+            continue
+        got_answer = True
+        last_answer = ans
+        if ans and ans not in rejected:
+            if log:
+                log("%s (%s) answer %s" % (label, m, ans))
+            return ans
+        if log:
+            log("%s (%s) unusable answer %r; trying next model" % (label, m, ans))
+    if got_answer:
+        return last_answer or ""
+    raise last_err
 
 
 # ---------------------------------------------------------------- debug snapshots
@@ -459,9 +538,17 @@ def classify_reply(text):
     return "other"
 
 
-def _call_recognizer(recognizer, images, api_key, mud_hint, page_hint, previous_wrong):
-    """Call recognizer, passing previous_wrong only when supported."""
+def _call_recognizer(recognizer, images, api_key, mud_hint, page_hint, previous_wrong, log=None):
+    """Call recognizer, passing previous_wrong (and log) only when supported."""
     kw = dict(api_key=api_key, mud_hint=mud_hint, page_hint=page_hint)
+    params = None
+    try:
+        params = inspect.signature(recognizer).parameters
+    except (TypeError, ValueError):
+        pass
+    if log and params and ("log" in params or
+                           any(p.kind == p.VAR_KEYWORD for p in params.values())):
+        kw["log"] = log
     if previous_wrong:
         supports = True
         try:
@@ -561,7 +648,8 @@ def solve_fullme(bot, frames=3, max_submit=2, fetcher=None, recognizer=None, api
                     all_images.append(im)
             last_page_hint = page_hint or last_page_hint
             try:
-                answer = _call_recognizer(recognizer, images, api_key, mud_hint, page_hint, previous_wrong)
+                answer = _call_recognizer(recognizer, images, api_key, mud_hint, page_hint, previous_wrong,
+                                          log=lambda m: _note(bot, m))
             except Exception as e:
                 _note(bot, "gemini recognition failed: %s" % e)
                 save_debug("api_error")
