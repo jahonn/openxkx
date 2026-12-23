@@ -79,7 +79,12 @@ GRAPH = {
     "石阶(折南)": {"su": "石阶(龙泉观)", "e": "石阶(磨针井西)"},
     "石阶(磨针井西)": {"w": "石阶(折南)", "se": "太子坡"},
     "太子坡": {"nw": "石阶(磨针井西)", "ned": "磨针井", "su": "狮子峰"},
-    "狮子峰": {"nd": "太子坡"},
+    "狮子峰": {"nd": "太子坡", "sw": "石阶(狮子峰西南)"},
+    # 复真观 route, walked live 2026-12-24 04:46:45-04:47:11 and back 04:47:20.
+    "石阶(狮子峰西南)": {"ne": "狮子峰", "su": "九曲黄河墙"},
+    "九曲黄河墙": {"nd": "石阶(狮子峰西南)", "ne": "复真观"},
+    "复真观": {"sw": "九曲黄河墙", "up": "复真观二层"},
+    "复真观二层": {"down": "复真观"},
     "磨针井": {"swu": "太子坡", "ne": "石阶(回龙观下)"},
     "石阶(回龙观下)": {"sw": "磨针井", "ned": "回龙观"},
     "回龙观": {"swu": "石阶(回龙观下)", "seu": "山路(谷口)", "nw": "好汉坡"},
@@ -273,6 +278,52 @@ class TaoyuanMumenTests(unittest.TestCase):
             q = make_q(start)
             self.assertTrue(q.to_shifang(), start)
             self.assertEqual(q.bot.pos, "十方堂", start)
+
+
+class FuzhenguanTests(unittest.TestCase):
+    def test_fuzhenguan_is_safe_and_needs_xiashan(self):
+        self.assertIn("复真观", wdq.Q.SAFE_CHANT_PLACES)
+        self.assertNotIn("复真观", wdq.Q.UNREACHABLE_CHANT_PLACES)
+        self.assertIn("复真观", wdq.Q.XIASHAN_CHANT_PLACES)
+
+    def test_route_matches_live_walk(self):
+        steps = wdq.Q.SAFE_CHANT_PLACES["复真观"]
+        self.assertEqual(" ".join(d for d, _ in steps),
+                         "sd ed n sed s sed e nw nd e se su sw su ne")
+
+    def test_go_and_return_from_library(self):
+        # After borrowing the character stands in 复真观二层.
+        q = make_q("复真观二层")
+        asked = []
+        orig = q.permit_xiashan
+
+        def permit():
+            asked.append(True)
+            return orig()
+        q.permit_xiashan = permit
+        self.assertTrue(q.go_chant_place("复真观"))
+        self.assertEqual(q.bot.pos, "复真观")
+        self.assertTrue(asked, "复真观 route must ask the 下山 permit")
+        self.assertTrue(q.to_shifang())
+        self.assertEqual(q.bot.pos, "十方堂")
+
+    def test_return_from_every_room_on_route(self):
+        pos = "十方堂"
+        rooms = []
+        for d, _ in wdq.Q.SAFE_CHANT_PLACES["复真观"]:
+            pos = GRAPH[pos][d]
+            rooms.append(pos)
+        for start in rooms + ["复真观二层"]:
+            q = make_q(start)
+            self.assertTrue(q.to_shifang(), start)
+            self.assertEqual(q.bot.pos, "十方堂", start)
+
+
+class HuayangyanTests(unittest.TestCase):
+    def test_huayangyan_documented_unsafe(self):
+        self.assertIn("华阳岩", wdq.Q.UNREACHABLE_CHANT_PLACES)
+        self.assertNotIn("华阳岩", wdq.Q.SAFE_CHANT_PLACES)
+        self.assertIn("土匪", wdq.Q.UNREACHABLE_CHANT_PLACES["华阳岩"])
 
 
 if __name__ == "__main__":

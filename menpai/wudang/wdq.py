@@ -842,9 +842,19 @@ class Q:
                      ("ed", "石阶"), ("se", "石阶"), ("ne", "石阶"), ("ed", "崎岖山路"),
                      ("sd", "崎岖山路"), ("ed", "崎岖山路"), ("sd", "崎岖山路"), ("ed", "桃园小路"),
                      ("se", "桃园小路"), ("e", "桃园小路"), ("s", "桃园木门")],
+        # 复真观 (ground floor, 制香道长): same 十八盘 descent as the library trip,
+        # then 剑河桥 -> 石阶 -> 太子坡 -> 狮子峰 -> 石阶 -> 九曲黄河墙 -> 复真观.
+        # Walked live 2026-12-24 04:46:45-04:47:11 on the way to return a book and
+        # back from 04:47:20 (room names + exits); no hostile NPC on the way.
+        # The ground floor showed only 制香道长 (plus an occasional player corpse)
+        # in every look recorded in session.log.  Needs the 下山 permit.
+        "复真观": [("sd", "龙虎殿"), ("ed", "石阶"), ("n", "上十八盘"), ("sed", "上十八盘"),
+                   ("s", "上十八盘"), ("sed", "上十八盘"), ("e", "剑河桥"), ("nw", "石阶"),
+                   ("nd", "石阶"), ("e", "石阶"), ("se", "太子坡"), ("su", "狮子峰"),
+                   ("sw", "石阶"), ("su", "九曲黄河墙"), ("ne", "复真观")],
     }
     # Chanting places reached by leaving 十方堂 southdown, which needs the 下山 permit.
-    XIASHAN_CHANT_PLACES = {"龙虎殿", "桃园木门"}
+    XIASHAN_CHANT_PLACES = {"龙虎殿", "桃园木门", "复真观"}
     # Chanting places this character cannot reach or that are not safe; the
     # quest is still cancelled, but the log says why instead of "unmapped".
     UNREACHABLE_CHANT_PLACES = {
@@ -857,6 +867,7 @@ class Q:
         "大阳坡": "far eastern mountain trail past 九曲黄河墙/八仙观 (~16 rooms outside temple, unverified)",
         "三天门": "summit route past 二天门/巨岩 toward 金顶; cliff climbs need high dodge",
         "金殿": "summit hall atop 金顶 past 二天门/三天门/太和宫; cliff climbs need high dodge",
+        "华阳岩": "northwest past 南天门/飞升岩 in the 土匪 area; 土匪 attacked on sight 2026-12-23 12:30",
     }
     BOOK_RE = re.compile(r"([^\s│()]+?)\((Zhuang zi|Jing|Dao de jing|Daojing)\)", re.I)
 
