@@ -158,7 +158,7 @@ nav.go_to("复真观二层")
 - 提交 `fullme <答案>`，看到「你突然感到精神一振」即成功；答错会重新取图再试一次。遇到冷却、上一次未完成的 fullme（用 `fullme 1` 放弃后重开）、缺少 API key 或接口报错时，只记录到 `bot.log` 并返回失败，不会让调用方崩溃。
 - `menpai/wudang/wdq.py` 在冲虚道长提示需要 fullme 时自动调用它，成功后继续做任务；失败后至少等 5 分钟（冷却时 15 分钟）再试。
 
-配置：`GEMINI_API_KEY`（必需）和可选的 `OPENXKX_GEMINI_MODEL`（默认 `gemini-3.1-flash-lite`；模型不可用、限流或过载时依次改用 `gemini-3.5-flash-lite`、`gemini-3.5-flash`）。优先读环境变量，其次读数据目录下的 `.env`（已被 `.gitignore` 忽略，建议 `chmod 600`）。
+配置：`GEMINI_API_KEY`（必需）和可选的 `OPENXKX_GEMINI_MODEL`（默认 `gemini-3-flash-preview`，输出上限 4096；模型报错、超时或返回空时依次改用 `gemini-3.1-flash-lite`、`gemini-3.5-flash-lite`）。答错后的重试会换模型交叉核对：可选的 `GEMINI_RETRY_MODEL`（若设置）→ `gemini-3.1-flash-lite` 高强度思考 → `gemini-3.5-flash-lite` → `gemini-3-flash-preview`，并跳过已被拒绝的答案。优先读环境变量，其次读数据目录下的 `.env`（已被 `.gitignore` 忽略，建议 `chmod 600`）。
 
 ```bash
 python3 common/fullme.py --test-images a.jpg b.jpg c.jpg   # 只识别本地图片，不进游戏

@@ -77,27 +77,57 @@ class RetryChainTests(unittest.TestCase):
             if v is not None:
                 os.environ[k] = v
 
-    def test_first_attempt_uses_default_model_without_thinking(self):
+    # ------------------------------------------------ first attempt
+    def test_first_attempt_uses_preview_with_room_for_thinking(self):
         rec = Recorder(["奶般"])
         ans = fullme.recognize([JPG], api_key="K", opener=rec)
         self.assertEqual(ans, "奶般")
-        self.assertEqual(rec.models, ["gemini-3.1-flash-lite"])
+        self.assertEqual(fullme.DEFAULT_MODEL, "gemini-3-flash-preview")
+        self.assertEqual(rec.models, ["gemini-3-flash-preview"])
         self.assertNotIn("thinkingConfig", rec.gen(0))
-        self.assertEqual(rec.gen(0)["maxOutputTokens"], 2048)
-        self.assertEqual(rec.calls[0]["timeout"], 40)
+        self.assertGreaterEqual(rec.gen(0)["maxOutputTokens"], 4096)
+        self.assertGreaterEqual(rec.calls[0]["timeout"], 30)
+        self.assertLessEqual(rec.calls[0]["timeout"], 40)
 
-    def test_first_attempt_falls_back_to_flash_lite_35(self):
-        rec = Recorder([lambda req: http_error(req, 429, "RESOURCE_EXHAUSTED"), "东西"])
+    def test_thought_parts_are_skipped(self):
+        data = {"candidates": [{"content": {"parts": [{"text": "想一想", "thought": True}, {"text": "奶奶"}]}}]}
+        self.assertEqual(fullme.sanitize_answer(fullme.parse_gemini_response(data)), "奶奶")
+
+    def test_first_attempt_429_falls_back_to_31_then_35_lite(self):
+        rec = Recorder([lambda req: http_error(req, 429, "RESOURCE_EXHAUSTED"),
+                        lambda req: http_error(req, 503, "UNAVAILABLE"), "东西"])
         self.assertEqual(fullme.recognize([JPG], api_key="K", opener=rec), "东西")
-        self.assertEqual(rec.models[0], "gemini-3.1-flash-lite")
-        self.assertEqual(rec.models[1], "gemini-3.5-flash-lite")
-        self.assertNotIn("thinkingConfig", rec.gen(1))
+        self.assertEqual(rec.models, ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"])
+        self.assertEqual(rec.gen(1)["maxOutputTokens"], 2048)
 
-    def test_retry_tries_strong_model_first(self):
+    def test_first_attempt_timeout_falls_back(self):
+        rec = Recorder([lambda req: urllib.error.URLError(socket.timeout("timed out")), "东西"])
+        self.assertEqual(fullme.recognize([JPG], api_key="K", opener=rec), "东西")
+        self.assertEqual(rec.models, ["gemini-3-flash-preview", "gemini-3.1-flash-lite"])
+
+    def test_first_attempt_empty_answer_falls_back(self):
+        rec = Recorder(["", "东西"])
+        self.assertEqual(fullme.recognize([JPG], api_key="K", opener=rec), "东西")
+        self.assertEqual(rec.models, ["gemini-3-flash-preview", "gemini-3.1-flash-lite"])
+
+    def test_first_attempt_all_empty_returns_empty(self):
+        rec = Recorder(["", "", ""])
+        self.assertEqual(fullme.recognize([JPG], api_key="K", opener=rec), "")
+        self.assertEqual(len(rec.calls), 3)
+
+    def test_primary_override_not_duplicated_in_fallbacks(self):
+        os.environ["OPENXKX_GEMINI_MODEL"] = "gemini-3.1-flash-lite"
+        rec = Recorder([lambda req: http_error(req, 500, "INTERNAL"), "东西"])
+        self.assertEqual(fullme.recognize([JPG], api_key="K", opener=rec), "东西")
+        self.assertEqual(rec.models, ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"])
+
+    # ------------------------------------------------ retry (cross-check)
+    def test_retry_cross_checks_with_high_thinking_first(self):
         rec = Recorder(["奶奶"])
         ans = fullme.recognize([JPG], api_key="K", opener=rec, previous_wrong=["奶般"])
         self.assertEqual(ans, "奶奶")
-        self.assertEqual(rec.models, ["gemini-3-flash-preview"])
+        self.assertEqual(rec.models, ["gemini-3.1-flash-lite"])
+        self.assertEqual(rec.gen(0).get("thinkingConfig"), {"thinkingLevel": "high"})
         self.assertGreaterEqual(rec.gen(0)["maxOutputTokens"], 4096)
         self.assertGreaterEqual(rec.calls[0]["timeout"], 30)
         self.assertIn("奶般", rec.calls[0]["body"]["contents"][0]["parts"][0]["text"])
@@ -105,52 +135,58 @@ class RetryChainTests(unittest.TestCase):
     def test_retry_flag_without_previous_wrong(self):
         rec = Recorder(["莫让"])
         self.assertEqual(fullme.recognize([JPG], api_key="K", opener=rec, retry=True), "莫让")
-        self.assertEqual(rec.models, ["gemini-3-flash-preview"])
+        self.assertEqual(rec.models, ["gemini-3.1-flash-lite"])
 
-    def test_retry_model_env_override(self):
+    def test_default_retry_order(self):
+        self.assertEqual([c[1] for c in fullme.retry_candidates()],
+                         ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview"])
+
+    def test_retry_model_env_override_goes_first(self):
         os.environ["GEMINI_RETRY_MODEL"] = "custom-strong"
         rec = Recorder(["奶奶"])
         fullme.recognize([JPG], api_key="K", opener=rec, previous_wrong=["奶般"])
         self.assertEqual(rec.models, ["custom-strong"])
+        self.assertEqual([c[1] for c in fullme.retry_candidates()],
+                         ["custom-strong", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite",
+                          "gemini-3-flash-preview"])
 
-    def _assert_thinking_fallback(self, rec, expected):
-        self.assertEqual(rec.models, ["gemini-3-flash-preview", "gemini-3.1-flash-lite"])
-        self.assertEqual(rec.gen(1).get("thinkingConfig"), {"thinkingLevel": "high"})
-        self.assertGreaterEqual(rec.gen(1)["maxOutputTokens"], 4096)
-        self.assertGreaterEqual(rec.calls[1]["timeout"], 30)
+    def test_retry_model_env_duplicate_skipped(self):
+        os.environ["GEMINI_RETRY_MODEL"] = "gemini-3.5-flash-lite"
+        self.assertEqual([c[1] for c in fullme.retry_candidates()],
+                         ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview"])
+
+    def _assert_lite_fallback(self, rec, expected):
+        self.assertEqual(rec.models, ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"])
+        self.assertNotIn("thinkingConfig", rec.gen(1))
         self.assertEqual(expected, "奶奶")
 
-    def test_retry_429_falls_back_to_high_thinking(self):
+    def test_retry_429_falls_back_to_35_lite(self):
         rec = Recorder([lambda req: http_error(req, 429, "RESOURCE_EXHAUSTED"), "奶奶"])
-        ans = fullme.recognize([JPG], api_key="K", opener=rec, previous_wrong=["奶般", "奶妈"])
-        self._assert_thinking_fallback(rec, ans)
+        self._assert_lite_fallback(rec, fullme.recognize([JPG], api_key="K", opener=rec, previous_wrong=["奶般"]))
 
-    def test_retry_503_falls_back_to_high_thinking(self):
+    def test_retry_503_falls_back_to_35_lite(self):
         rec = Recorder([lambda req: http_error(req, 503, "UNAVAILABLE"), "奶奶"])
-        ans = fullme.recognize([JPG], api_key="K", opener=rec, previous_wrong=["奶般"])
-        self._assert_thinking_fallback(rec, ans)
+        self._assert_lite_fallback(rec, fullme.recognize([JPG], api_key="K", opener=rec, previous_wrong=["奶般"]))
 
-    def test_retry_timeout_falls_back_to_high_thinking(self):
+    def test_retry_timeout_falls_back_to_35_lite(self):
         rec = Recorder([lambda req: urllib.error.URLError(socket.timeout("timed out")), "奶奶"])
-        ans = fullme.recognize([JPG], api_key="K", opener=rec, previous_wrong=["奶般"])
-        self._assert_thinking_fallback(rec, ans)
+        self._assert_lite_fallback(rec, fullme.recognize([JPG], api_key="K", opener=rec, previous_wrong=["奶般"]))
 
     def test_retry_repeated_rejected_answer_tries_next(self):
         rec = Recorder(["奶妈", "奶奶"])
-        ans = fullme.recognize([JPG], api_key="K", opener=rec, previous_wrong=["奶般", "奶妈"])
-        self._assert_thinking_fallback(rec, ans)
+        self._assert_lite_fallback(rec, fullme.recognize([JPG], api_key="K", opener=rec,
+                                                         previous_wrong=["奶般", "奶妈"]))
 
     def test_retry_empty_answer_tries_next(self):
         rec = Recorder(["???", "奶奶"])
-        ans = fullme.recognize([JPG], api_key="K", opener=rec, previous_wrong=["奶般"])
-        self._assert_thinking_fallback(rec, ans)
+        self._assert_lite_fallback(rec, fullme.recognize([JPG], api_key="K", opener=rec, previous_wrong=["奶般"]))
 
-    def test_thinking_failure_falls_back_to_35_lite(self):
+    def test_lite_failures_fall_back_to_preview_last_resort(self):
         rec = Recorder([lambda req: http_error(req, 429, "RESOURCE_EXHAUSTED"), "奶般", "奶奶"])
         ans = fullme.recognize([JPG], api_key="K", opener=rec, previous_wrong=["奶般"])
         self.assertEqual(ans, "奶奶")
-        self.assertEqual(rec.models, ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"])
-        self.assertNotIn("thinkingConfig", rec.gen(2))
+        self.assertEqual(rec.models, ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview"])
+        self.assertGreaterEqual(rec.gen(2)["maxOutputTokens"], 4096)
 
     def test_all_repeat_returns_rejected_and_game_not_submitted(self):
         rec = Recorder(["奶般", "奶妈", "奶般"])
@@ -195,14 +231,14 @@ class SolveRetryIntegrationTests(unittest.TestCase):
 
     def test_solve_uses_chain_on_retry_and_never_submits_rejected(self):
         seen = []
-        script = {("gemini-3.1-flash-lite", False): "奶般",
-                  ("gemini-3-flash-preview", True): "奶般",       # repeats rejected -> skipped
+        script = {("gemini-3-flash-preview", False): "奶般",
+                  ("gemini-3.1-flash-lite", True): "奶般",       # repeats rejected -> skipped
                   }
 
         def fake_once(images, api_key, model, timeout, opener, mud_hint, page_hint, previous_wrong=None,
                       max_output_tokens=2048, thinking=None):
             seen.append((model, bool(previous_wrong), timeout, max_output_tokens, thinking))
-            if model == "gemini-3.1-flash-lite" and thinking:
+            if model == "gemini-3.5-flash-lite" and previous_wrong:
                 return "奶奶"
             return script[(model, bool(previous_wrong))]
         fullme._recognize_once = fake_once
@@ -212,11 +248,12 @@ class SolveRetryIntegrationTests(unittest.TestCase):
                                  debug_dir=self.debug)
         self.assertTrue(ok)
         self.assertEqual(bot.sent, ["fullme", "fullme 奶般", "fullme 奶奶"])
-        self.assertEqual(seen[0][:2], ("gemini-3.1-flash-lite", False))
+        self.assertEqual(seen[0][:2], ("gemini-3-flash-preview", False))
         self.assertIsNone(seen[0][4])
-        self.assertEqual(seen[1][0], "gemini-3-flash-preview")
-        self.assertEqual(seen[2][0], "gemini-3.1-flash-lite")
-        self.assertEqual(seen[2][4], {"thinkingLevel": "high"})
+        self.assertGreaterEqual(seen[0][3], 4096)
+        self.assertEqual(seen[1][0], "gemini-3.1-flash-lite")
+        self.assertEqual(seen[1][4], {"thinkingLevel": "high"})
+        self.assertEqual(seen[2][0], "gemini-3.5-flash-lite")
         self.assertTrue(any("trying next model" in n for n in bot.notes))
         self.assertEqual(os.listdir(self.debug), [])
 

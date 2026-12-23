@@ -11,9 +11,9 @@ Only the Python standard library is used.
 
 Configuration (environment first, then <OPENXKX_DIR or repo root>/.env):
   GEMINI_API_KEY          Google AI Studio API key (required for recognition)
-  OPENXKX_GEMINI_MODEL    model name for the first attempt (default: gemini-3.1-flash-lite)
-  GEMINI_RETRY_MODEL      stronger model tried first on a retry after a rejected
-                          answer (default: gemini-3-flash-preview; small daily free quota)
+  OPENXKX_GEMINI_MODEL    model name for the first attempt (default: gemini-3-flash-preview)
+  GEMINI_RETRY_MODEL      optional model tried first on a retry after a rejected
+                          answer (default: gemini-3.1-flash-lite with high thinking)
 
 CLI:
   python3 common/fullme.py --test-images a.jpg [b.jpg ...]   recognize local images
@@ -37,19 +37,27 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-DEFAULT_MODEL = "gemini-3.1-flash-lite"
-# Tried in order when the chosen model is unavailable (404), rate limited (429) or overloaded (503).
-FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash")
-# Retry chain, used after the game rejected an answer ("previous_wrong" non-empty):
-#   1. GEMINI_RETRY_MODEL (default RETRY_MODEL), raised output limit and timeout
-#   2. the first-attempt model with high thinking, raised output limit and timeout
+DEFAULT_MODEL = "gemini-3-flash-preview"
+DEFAULT_GEMINI_MODEL = DEFAULT_MODEL
+# First attempt: tried in order when the chosen model errors (404/429/5xx, timeout, ...)
+# or returns an empty answer. The primary model itself is never repeated.
+FALLBACK_MODELS = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
+# Retry chain, used after the game rejected an answer ("previous_wrong" non-empty or retry=True).
+# It cross-checks with a different model/mode first instead of repeating the primary model:
+#   1. GEMINI_RETRY_MODEL, only if explicitly set
+#   2. gemini-3.1-flash-lite with high thinking (4096 tokens, 30 s timeout)
 #   3. gemini-3.5-flash-lite with the standard settings
-# A candidate that errors, returns nothing, or repeats a rejected answer is skipped.
-RETRY_MODEL = "gemini-3-flash-preview"
+#   4. gemini-3-flash-preview as last resort (it normally gave the rejected first answer)
+# Duplicates are skipped. A candidate that errors, returns nothing, or repeats a
+# rejected answer is skipped.
+THINKING_MODEL = "gemini-3.1-flash-lite"
 RETRY_LAST_MODEL = "gemini-3.5-flash-lite"
+STRONG_MODEL = "gemini-3-flash-preview"
 RETRY_MAX_OUTPUT_TOKENS = 4096
 RETRY_TIMEOUT = 30
 DEFAULT_MAX_OUTPUT_TOKENS = 2048
+# gemini-3-flash-preview spends output tokens on thinking by default, so give it room.
+THINKING_MODELS = ("gemini-3-flash-preview",)
 HIGH_THINKING = {"thinkingLevel": "high"}
 API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 UA = "Mozilla/5.0 (openxkx fullme solver)"
@@ -141,7 +149,12 @@ def get_model(data_dir=None):
 
 
 def get_retry_model(data_dir=None):
-    return (load_env(data_dir).get("GEMINI_RETRY_MODEL") or "").strip() or RETRY_MODEL
+    """Explicitly configured retry model, or '' when GEMINI_RETRY_MODEL is unset."""
+    return (load_env(data_dir).get("GEMINI_RETRY_MODEL") or "").strip()
+
+
+def tokens_for(model):
+    return RETRY_MAX_OUTPUT_TOKENS if model in THINKING_MODELS else DEFAULT_MAX_OUTPUT_TOKENS
 
 
 # ---------------------------------------------------------------- images
@@ -331,7 +344,8 @@ def recognize(images, api_key=None, model=None, timeout=40, opener=None, mud_hin
     retry=True, the retry chain is used (see recognize_retry).
 
     The API key is sent only in the x-goog-api-key header and never included in
-    errors or logs. If the model is unavailable, rate limited or overloaded,
+    errors or logs. First attempt: if the model errors (unavailable, rate
+    limited, overloaded, timeout, ...) or returns an empty answer,
     FALLBACK_MODELS are tried in order.
     """
     api_key = api_key or get_api_key()
@@ -343,15 +357,29 @@ def recognize(images, api_key=None, model=None, timeout=40, opener=None, mud_hin
         return recognize_retry(images, api_key=api_key, model=model, opener=opener, mud_hint=mud_hint,
                                page_hint=page_hint, previous_wrong=previous_wrong, log=log)
     model = model or get_model()
-    chain = [model] + [m for m in (FALLBACK_MODELS if fallbacks is None else fallbacks) if m != model]
-    last = None
-    for i, m in enumerate(chain):
+    chain = [model]
+    for m in (FALLBACK_MODELS if fallbacks is None else fallbacks):
+        if m not in chain:
+            chain.append(m)
+    last, got_answer = None, False
+    for m in chain:
         try:
-            return _recognize_once(images, api_key, m, timeout, opener, mud_hint, page_hint, previous_wrong)
+            ans = _recognize_once(images, api_key, m, timeout, opener, mud_hint, page_hint, previous_wrong,
+                                  tokens_for(m))
         except FullmeError as e:
             last = e
-            if not any(c in str(e) for c in ("HTTP 404", "HTTP 429", "HTTP 500", "HTTP 503")):
-                raise
+            if log:
+                log("primary (%s) failed: %s" % (m, e))
+            continue
+        if ans:
+            if log and m != model:
+                log("primary fallback (%s) answer %s" % (m, ans))
+            return ans
+        got_answer = True
+        if log:
+            log("primary (%s) returned an empty answer; trying next model" % m)
+    if got_answer:
+        return ""
     raise last
 
 
@@ -385,12 +413,24 @@ def _recognize_once(images, api_key, model, timeout, opener, mud_hint, page_hint
 
 def retry_candidates(model=None, retry_model=None):
     """Ordered retry chain as (label, model, max_output_tokens, timeout, thinking) tuples."""
-    base = model or get_model()
-    return [
-        ("retry-strong", retry_model or get_retry_model(), RETRY_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, None),
-        ("retry-thinking", base, RETRY_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, HIGH_THINKING),
+    explicit = retry_model if retry_model is not None else get_retry_model()
+    wanted = []
+    if explicit:
+        wanted.append(("retry-custom", explicit, RETRY_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT,
+                       HIGH_THINKING if explicit == THINKING_MODEL else None))
+    wanted += [
+        ("retry-thinking", THINKING_MODEL, RETRY_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, HIGH_THINKING),
         ("retry-lite", RETRY_LAST_MODEL, DEFAULT_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, None),
+        ("retry-strong", STRONG_MODEL, RETRY_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, None),
     ]
+    out, seen = [], set()
+    for c in wanted:
+        key = (c[1], bool(c[4]))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(c)
+    return out
 
 
 def recognize_retry(images, api_key=None, model=None, opener=None, mud_hint=None, page_hint=None,
