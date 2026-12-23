@@ -229,6 +229,9 @@ class Q:
             back = self.TEMPLE_RETURN.get(r)
             if back:
                 self.mv(back); continue
+            if r == "展旗峰":
+                # westup from the 山路 below 石阶/龙虎殿 (verified 2026-12-23)
+                self.mv("ed"); continue
             if r == "太极真意阁":
                 # sect rescue room above 龙虎殿
                 self.mv("down"); continue
@@ -759,6 +762,15 @@ class Q:
         "林前": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("w", "西侧门"), ("w", "林前")],
         # 北侧门 itself is reachable; going west past it is blocked by 小道童.
         "北侧门": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("w", "西廊"), ("w", "北侧门")],
+        # Outside the north gate, reached via 后门 -> 南天门 -> 山路 (no 下山 permit
+        # needed). Verified 2026-12-23 13:58-14:05 from 十方堂 and from 藏经阁
+        # (复真观二层): only 游人/乌鸦/知客道人/players, no hostile NPCs, no climb check.
+        "展旗峰": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("n", "后门"), ("nw", "南天门"), ("sed", "山路"), ("se", "山路"), ("wu", "展旗峰")],
+        "一天门": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("n", "后门"), ("nw", "南天门"), ("sed", "山路"), ("se", "山路"),
+                   ("swu", "乌鸦岭"), ("swd", "七星树"), ("s", "山路"), ("su", "朝天宫"), ("w", "一天门")],
+        "天柱峰下": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("n", "后门"), ("nw", "南天门"), ("sed", "山路"), ("se", "山路"),
+                     ("swu", "乌鸦岭"), ("swd", "七星树"), ("s", "山路"), ("su", "朝天宫"), ("w", "一天门"),
+                     ("s", "会仙桥"), ("su", "天柱峰下")],
     }
     # Chanting places this character cannot reach or that are not safe; the
     # quest is still cancelled, but the log says why instead of "unmapped".

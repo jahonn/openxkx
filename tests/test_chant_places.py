@@ -15,6 +15,11 @@ import menpai.wudang.wdq as wdq  # noqa: E402
 
 OPP = {"n": "s", "s": "n", "e": "w", "w": "e", "up": "down", "down": "up",
        "nu": "sd", "sd": "nu"}
+LONG = {"n": "north", "s": "south", "e": "east", "w": "west", "up": "up", "down": "down",
+        "nu": "northup", "sd": "southdown", "wu": "westup", "ed": "eastdown",
+        "nw": "northwest", "se": "southeast", "sed": "southeastdown", "nwu": "northwestup",
+        "swu": "southwestup", "swd": "southwestdown", "ned": "northeastdown",
+        "su": "southup", "nd": "northdown", "neu": "northeastup"}
 
 # Temple graph verified in game on 2026-12-23 (room -> {direction: room}).
 GRAPH = {
@@ -46,8 +51,24 @@ GRAPH = {
     "茶室": {"n": "东厢走廊"},
     "俞岱岩住处": {"w": "东厢走廊", "s": "丹房"},
     "丹房": {"n": "俞岱岩住处"},
+    # Route outside 后门 to 展旗峰 / 一天门 / 天柱峰下, walked 2026-12-23.
+    "后门": {"s": "后院", "nw": "南天门"},
+    "南天门": {"se": "后门", "sed": "山路(西北)"},
+    "山路(西北)": {"nwu": "南天门", "se": "山路(展旗峰)"},
+    "山路(展旗峰)": {"nw": "山路(西北)", "wu": "展旗峰", "swu": "乌鸦岭", "ned": "石阶"},
+    "展旗峰": {"ed": "山路(展旗峰)"},
+    "乌鸦岭": {"ned": "山路(展旗峰)", "swd": "七星树"},
+    "七星树": {"neu": "乌鸦岭", "s": "山路(七星树)"},
+    "山路(七星树)": {"n": "七星树", "su": "朝天宫"},
+    "朝天宫": {"nd": "山路(七星树)", "w": "一天门"},
+    "一天门": {"e": "朝天宫", "s": "会仙桥"},
+    "会仙桥": {"n": "一天门", "su": "天柱峰下"},
+    "天柱峰下": {"nd": "会仙桥"},
+    "石阶": {"swu": "山路(展旗峰)", "wu": "龙虎殿"},
+    "龙虎殿": {"nu": "十方堂", "up": "太极真意阁"},
 }
-DISPLAY = {"食物客房": "客房", "睡觉客房": "客房"}
+DISPLAY = {"食物客房": "客房", "睡觉客房": "客房",
+           "山路(西北)": "山路", "山路(展旗峰)": "山路", "山路(七星树)": "山路"}
 
 
 class World:
@@ -65,7 +86,8 @@ class World:
     def look_text(self):
         name = DISPLAY.get(self.pos, self.pos)
         desc = {"食物客房": "桌上摆着一桌素宴", "睡觉客房": "一张大通铺"}.get(self.pos, "描述")
-        return f"{name} - \n    {desc}。\n    这里明显的出口有 north。\n> "
+        exits = "、".join(LONG[d] for d in GRAPH[self.pos])
+        return f"{name} - \n    {desc}。\n    这里明显的出口有 {exits}。\n> "
 
     def pull(self):
         return ""
@@ -90,12 +112,18 @@ def key_of(q):
 
 
 NEW_ROOMS = ["客房", "香积厨", "静修阁", "静修阁二楼", "林前", "北侧门"]
+OUTSIDE_ROOMS = ["展旗峰", "一天门", "天柱峰下"]
 
 
 class ChantPlaceTests(unittest.TestCase):
     def test_new_rooms_are_safe(self):
         for room in NEW_ROOMS:
             self.assertIn(room, wdq.Q.SAFE_CHANT_PLACES)
+
+    def test_outside_rooms_are_safe(self):
+        for room in OUTSIDE_ROOMS:
+            self.assertIn(room, wdq.Q.SAFE_CHANT_PLACES)
+            self.assertNotIn(room, wdq.Q.UNREACHABLE_CHANT_PLACES)
 
     def test_unreachable_places_documented_and_not_safe(self):
         for room in ("后殿", "竹林小院", "三天门", "隐仙岩", "大阳坡"):
@@ -136,6 +164,23 @@ class ChantPlaceTests(unittest.TestCase):
             self.assertTrue(q.go_chant_place(place), place)
             self.assertTrue(q.to_shifang(), place)
             self.assertEqual(q.bot.pos, "十方堂")
+
+    def test_outside_round_trip_and_map(self):
+        import sys as _s
+        from common import gps
+        wm = gps.WorldMap()
+        wm.load_json(os.path.join(ROOT, "common", "maps", "wudang.json"))
+        ids = {"展旗峰": "wd.zhanqifeng", "一天门": "wd.yitianmen", "天柱峰下": "wd.tianzhufengxia"}
+        for place in OUTSIDE_ROOMS:
+            q = make_q("十方堂")
+            self.assertTrue(q.go_chant_place(place), place)
+            self.assertEqual(DISPLAY.get(q.bot.pos, q.bot.pos), place)
+            self.assertTrue(q.to_shifang(), place)
+            self.assertEqual(q.bot.pos, "十方堂")
+            # map: library and 十方堂 can reach the place and it links back
+            for start in ("wd.shifangtang", "wd.fuzhenguan2"):
+                self.assertIsNotNone(wm.find_path(start, ids[place]), (start, place))
+            self.assertIsNotNone(wm.find_path(ids[place], "wd.shifangtang"), place)
 
 
 INV = ("┌──┐\n│你共携带七件器物│\n├─[其  它]─┤\n"

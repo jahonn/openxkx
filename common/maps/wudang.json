@@ -702,6 +702,30 @@
      "to": "wd.wuyaling",
      "cmd": "swu",
      "cost": 1
+    },
+    {
+     "to": "wd.zhanqifeng",
+     "cmd": "wu",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.zhanqifeng",
+   "name": "展旗峰",
+   "area": "武当",
+   "exits": [
+    "ed",
+    "w"
+   ],
+   "desc_keywords": [
+    "远望竟如一面迎风招展的巨幅旌旗"
+   ],
+   "links": [
+    {
+     "to": "wd.shanlu_shijie",
+     "cmd": "ed",
+     "cost": 1
     }
    ]
   },
