@@ -200,19 +200,26 @@ class ClassifyTests(unittest.TestCase):
 
 
 class SolveTests(unittest.TestCase):
+    def setUp(self):
+        self.debug = tempfile.mkdtemp()
+
     def solve(self, bot, answers, **kw):
         answers = list(answers)
         calls = []
+        kw.setdefault("debug_dir", self.debug)
 
         def fetcher(url, frames=3):
             calls.append(url)
             return [JPG], "页面提示"
 
-        def recognizer(images, api_key=None, mud_hint=None, page_hint=None):
+        def recognizer(images, api_key=None, mud_hint=None, page_hint=None, previous_wrong=None):
             recognizer.hints.append((mud_hint, page_hint))
+            recognizer.previous.append(previous_wrong)
             return answers.pop(0)
+        recognizer.previous = []
         recognizer.hints = []
         ok = fullme.solve_fullme(bot, fetcher=fetcher, recognizer=recognizer, api_key="K", **kw)
+        self.last_previous = recognizer.previous
         return ok, calls, recognizer.hints
 
     def test_success(self):
@@ -272,7 +279,7 @@ class SolveTests(unittest.TestCase):
         def bad(images, **kw):
             raise fullme.FullmeError("gemini HTTP 500")
         bot = FakeBot([MUD_ISSUE])
-        ok = fullme.solve_fullme(bot, fetcher=lambda u, frames=3: [JPG], recognizer=bad, api_key="K")
+        ok = fullme.solve_fullme(bot, fetcher=lambda u, frames=3: [JPG], recognizer=bad, api_key="K", debug_dir=self.debug)
         self.assertFalse(ok)
         self.assertEqual(fullme.solve_fullme.last_status, "api_error")
         self.assertEqual(bot.sent, ["fullme"])
@@ -319,6 +326,96 @@ class FakeTrainerBot:
 
     def note(self, msg):
         pass
+
+
+    def test_retry_passes_previous_wrong(self):
+        bot = FakeBot([MUD_ISSUE, WRONG, SUCCESS])
+        ok, _, _ = self.solve(bot, ["名帅", "名师"])
+        self.assertTrue(ok)
+        self.assertEqual(self.last_previous, [None, ["名帅"]])
+        # success: nothing saved for review
+        self.assertEqual(os.listdir(self.debug), [])
+
+    def test_retry_does_not_resubmit_rejected_answer(self):
+        bot = FakeBot([MUD_ISSUE, WRONG, SUCCESS])
+        ok, _, _ = self.solve(bot, ["畏缩", "畏缩"])
+        self.assertFalse(ok)
+        self.assertEqual(bot.sent, ["fullme", "fullme 畏缩"])
+        self.assertEqual(self.last_previous, [None, ["畏缩"]])
+
+    def test_failure_saves_debug_without_url(self):
+        bot = FakeBot([MUD_ISSUE, WRONG, WRONG])
+        ok, _, _ = self.solve(bot, ["甲乙", "丙丁"])
+        self.assertFalse(ok)
+        groups = os.listdir(self.debug)
+        self.assertEqual(len(groups), 1)
+        g = os.path.join(self.debug, groups[0])
+        names = sorted(os.listdir(g))
+        self.assertIn("hints.txt", names)
+        self.assertIn("frame_1.jpg", names)
+        with open(os.path.join(g, "hints.txt"), encoding="utf-8") as f:
+            txt = f.read()
+        self.assertIn("甲乙、丙丁", txt)
+        self.assertIn("请输入你看到的图片上的内容", txt)
+        self.assertIn("页面提示", txt)
+        self.assertNotIn("robot.php", txt)
+        self.assertNotIn("filename=", txt)
+        for n in names + groups:
+            self.assertNotIn("123", n)
+
+
+class PreviousWrongPromptTests(unittest.TestCase):
+    def test_body_lists_rejected(self):
+        body = fullme.build_request_body([JPG], "mud", "page", previous_wrong=["畏缩"])
+        text = body["contents"][0]["parts"][0]["text"]
+        self.assertIn("畏缩", text)
+        self.assertIn("REJECTED", text)
+        plain = fullme.build_request_body([JPG], "mud", "page")["contents"][0]["parts"][0]["text"]
+        self.assertNotIn("REJECTED", plain)
+
+    def test_recognize_sends_previous_wrong(self):
+        captured = {}
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def opener(req, timeout=None):
+            captured["req"] = req
+            return Resp(json.dumps({"candidates": [{"content": {"parts": [{"text": "畏难"}]}}]}).encode())
+
+        ans = fullme.recognize([JPG], api_key="K", model="m", opener=opener, fallbacks=(),
+                               previous_wrong=["畏缩"])
+        self.assertEqual(ans, "畏难")
+        text = json.loads(captured["req"].data.decode())["contents"][0]["parts"][0]["text"]
+        self.assertIn("畏缩", text)
+        self.assertIn("不要重复", text)
+
+
+class DebugSaveTests(unittest.TestCase):
+    def test_keep_latest_and_safe_names(self):
+        root = tempfile.mkdtemp()
+        made = []
+        for i in range(7):
+            g = fullme.save_debug_captcha([JPG + bytes([i])], MUD_ISSUE, "页面提示", ["错"], "wrong", root=root)
+            self.assertIsNotNone(g)
+            made.append(os.path.basename(g))
+        left = sorted(os.listdir(root))
+        self.assertEqual(len(left), 5)
+        self.assertEqual(left, sorted(made)[-5:])
+        for n in left:
+            self.assertNotIn("filename", n)
+            self.assertNotIn("robot", n)
+        with open(os.path.join(root, left[-1], "hints.txt"), encoding="utf-8") as f:
+            self.assertNotIn("filename=123", f.read())
+
+    def test_default_root_and_gitignore(self):
+        self.assertTrue(fullme.debug_root("/x").endswith("/captcha_debug"))
+        with open(os.path.join(ROOT, ".gitignore")) as f:
+            self.assertIn("captcha_debug/", f.read().split())
 
 
 class TrainerRecoveryTests(unittest.TestCase):

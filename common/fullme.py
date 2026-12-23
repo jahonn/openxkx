@@ -19,6 +19,8 @@ CLI:
   python3 common/fullme.py --fetch URL [--out DIR]          download captcha frames (debug)
 """
 import base64
+import inspect
+import shutil
 import html as html_lib
 import json
 import os
@@ -260,12 +262,21 @@ def _mime(img):
     return "image/jpeg"
 
 
-def build_request_body(images, mud_hint=None, page_hint=None):
+def build_request_body(images, mud_hint=None, page_hint=None, previous_wrong=None):
     text = PROMPT
     text += "\n\n--- MUD output of the fullme command (may contain a rule/hint) ---\n"
     text += (mud_hint or "").strip() or "(none)"
     text += "\n\n--- Captcha web page (robot.php) visible text (may contain a rule/hint) ---\n"
     text += (page_hint or "").strip() or "(none)"
+    wrong = [w for w in (previous_wrong or []) if w]
+    if wrong:
+        text += ("\n\n--- Previous answers that the game REJECTED as wrong ---\n"
+                 + "、".join(wrong)
+                 + "\nThese answers were submitted before and rejected. Look at the images and hints again "
+                 "very carefully (including brackets, rotation, hint rules and look-alike characters) and "
+                 "output a DIFFERENT answer; do NOT repeat any rejected answer.\n"
+                 "以上答案之前提交过，被游戏判定为错误。请重新仔细观察图片和提示（包括括号、旋转、提示规则和形近字），"
+                 "给出不同的答案，不要重复已拒绝的答案。")
     parts = [{"text": text}]
     for img in images:
         parts.append({"inline_data": {"mime_type": _mime(img),
@@ -291,8 +302,11 @@ def parse_gemini_response(data):
 
 
 def recognize(images, api_key=None, model=None, timeout=40, opener=None, mud_hint=None, page_hint=None,
-              fallbacks=None):
+              fallbacks=None, previous_wrong=None):
     """Ask Gemini to read the captcha. Returns sanitized Chinese characters ('' if none).
+
+    previous_wrong: answers already rejected by the game; the model is told to
+    look again and not repeat them.
 
     The API key is sent only in the x-goog-api-key header and never included in
     errors or logs. If the model is unavailable, rate limited or overloaded,
@@ -308,7 +322,7 @@ def recognize(images, api_key=None, model=None, timeout=40, opener=None, mud_hin
     last = None
     for i, m in enumerate(chain):
         try:
-            return _recognize_once(images, api_key, m, timeout, opener, mud_hint, page_hint)
+            return _recognize_once(images, api_key, m, timeout, opener, mud_hint, page_hint, previous_wrong)
         except FullmeError as e:
             last = e
             if not any(c in str(e) for c in ("HTTP 404", "HTTP 429", "HTTP 500", "HTTP 503")):
@@ -316,9 +330,9 @@ def recognize(images, api_key=None, model=None, timeout=40, opener=None, mud_hin
     raise last
 
 
-def _recognize_once(images, api_key, model, timeout, opener, mud_hint, page_hint):
+def _recognize_once(images, api_key, model, timeout, opener, mud_hint, page_hint, previous_wrong=None):
     url = API_URL.format(model=urllib.parse.quote(model, safe="-._"))
-    body = json.dumps(build_request_body(images, mud_hint, page_hint)).encode("utf-8")
+    body = json.dumps(build_request_body(images, mud_hint, page_hint, previous_wrong)).encode("utf-8")
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": "application/json",
         "x-goog-api-key": api_key,
@@ -338,6 +352,67 @@ def _recognize_once(images, api_key, model, timeout, opener, mud_hint, page_hint
     except (urllib.error.URLError, OSError) as e:
         raise FullmeError("gemini request failed: " + type(e).__name__)
     return sanitize_answer(parse_gemini_response(raw))
+
+
+# ---------------------------------------------------------------- debug snapshots
+DEBUG_KEEP = 5
+
+
+def debug_root(data_dir=None):
+    data_dir = data_dir or os.environ.get("OPENXKX_DIR") or REPO_ROOT
+    return os.path.join(data_dir, "captcha_debug")
+
+
+def save_debug_captcha(images, mud_hint=None, page_hint=None, answers=None, reason="failed",
+                       root=None, keep=DEBUG_KEEP):
+    """Save captcha frames + hints of a failed fullme for later review.
+
+    Stored under <data_dir>/captcha_debug/<timestamp>_<reason>/ (gitignored).
+    File names never contain the captcha URL or its token. Only the newest
+    `keep` groups are kept. Returns the group directory, or None on error.
+    """
+    try:
+        root = root or debug_root()
+        os.makedirs(root, exist_ok=True)
+        safe_reason = re.sub(r"[^A-Za-z0-9_-]", "", reason or "failed") or "failed"
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        group = os.path.join(root, "%s_%s" % (stamp, safe_reason))
+        n = 1
+        while os.path.exists(group):
+            n += 1
+            group = os.path.join(root, "%s_%s_%d" % (stamp, safe_reason, n))
+        os.makedirs(group)
+        seen = []
+        k = 0
+        for img in images or []:
+            if img in seen:
+                continue
+            seen.append(img)
+            k += 1
+            ext = ".png" if _mime(img) == "image/png" else (".gif" if _mime(img) == "image/gif" else ".jpg")
+            with open(os.path.join(group, "frame_%d%s" % (k, ext)), "wb") as f:
+                f.write(img)
+        lines = ["reason: " + safe_reason,
+                 "saved_at: " + time.strftime("%Y-%m-%d %H:%M:%S"),
+                 "rejected_answers: " + ("、".join(a for a in (answers or []) if a) or "(none)"),
+                 "",
+                 "--- MUD output ---",
+                 (mud_hint or "").strip() or "(none)",
+                 "",
+                 "--- captcha page text ---",
+                 (page_hint or "").strip() or "(none)",
+                 ""]
+        text = "\n".join(lines)
+        # never persist the captcha URL / token
+        text = FULLME_URL_RE.sub("[captcha link removed]", text)
+        with open(os.path.join(group, "hints.txt"), "w", encoding="utf-8") as f:
+            f.write(text)
+        groups = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+        for old in groups[:-keep] if keep > 0 else groups:
+            shutil.rmtree(os.path.join(root, old), ignore_errors=True)
+        return group
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------- game flow
@@ -384,7 +459,29 @@ def classify_reply(text):
     return "other"
 
 
-def solve_fullme(bot, frames=3, max_submit=2, fetcher=None, recognizer=None, api_key=None):
+def _call_recognizer(recognizer, images, api_key, mud_hint, page_hint, previous_wrong):
+    """Call recognizer, passing previous_wrong only when supported."""
+    kw = dict(api_key=api_key, mud_hint=mud_hint, page_hint=page_hint)
+    if previous_wrong:
+        supports = True
+        try:
+            sig = inspect.signature(recognizer)
+            supports = ("previous_wrong" in sig.parameters or
+                        any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values()))
+        except (TypeError, ValueError):
+            supports = True
+        if supports:
+            kw["previous_wrong"] = list(previous_wrong)
+    try:
+        return recognizer(images, **kw)
+    except TypeError:
+        try:
+            return recognizer(images, api_key=api_key)
+        except TypeError:
+            return recognizer(images)
+
+
+def solve_fullme(bot, frames=3, max_submit=2, fetcher=None, recognizer=None, api_key=None, debug_dir=None):
     """Run one fullme and answer it with Gemini.
 
     Returns True on success ("你突然感到精神一振"). Never raises for expected
@@ -434,6 +531,17 @@ def solve_fullme(bot, frames=3, max_submit=2, fetcher=None, recognizer=None, api
             _note(bot, "no captcha link in reply (state=%s): " % state + " ".join(_server_lines(out).split())[:100])
             return finish("nourl")
 
+        previous_wrong = []
+        all_images = []
+        last_page_hint = ""
+
+        def save_debug(reason):
+            if all_images or previous_wrong:
+                g = save_debug_captcha(all_images, mud_hint, last_page_hint, previous_wrong, reason,
+                                       root=debug_dir)
+                if g:
+                    _note(bot, "saved failed captcha for review: captcha_debug/" + os.path.basename(g))
+
         for attempt in range(1, max_submit + 1):
             try:
                 got = fetcher(url, frames=frames)
@@ -446,19 +554,22 @@ def solve_fullme(bot, frames=3, max_submit=2, fetcher=None, recognizer=None, api
                 images, page_hint = got, ""
             if not images:
                 _note(bot, "captcha download returned no images")
+                save_debug("fetch_error")
                 return finish("fetch_error")
+            for im in images:
+                if im not in all_images:
+                    all_images.append(im)
+            last_page_hint = page_hint or last_page_hint
             try:
-                try:
-                    answer = recognizer(images, api_key=api_key, mud_hint=mud_hint, page_hint=page_hint)
-                except TypeError:
-                    try:
-                        answer = recognizer(images, api_key=api_key)
-                    except TypeError:
-                        answer = recognizer(images)
+                answer = _call_recognizer(recognizer, images, api_key, mud_hint, page_hint, previous_wrong)
             except Exception as e:
                 _note(bot, "gemini recognition failed: %s" % e)
+                save_debug("api_error")
                 return finish("api_error")
             answer = sanitize_answer(answer)
+            if answer in previous_wrong:
+                _note(bot, "attempt %d: model repeated rejected answer %s; not submitting" % (attempt, answer))
+                continue
             if not (1 <= len(answer) <= 6):
                 _note(bot, "attempt %d: unusable recognition %r" % (attempt, answer))
                 continue
@@ -471,7 +582,9 @@ def solve_fullme(bot, frames=3, max_submit=2, fetcher=None, recognizer=None, api
                 _note(bot, "cooldown while submitting")
                 return finish("cooldown")
             _note(bot, "attempt %d: answer %s not accepted (state=%s)" % (attempt, answer, st))
+            previous_wrong.append(answer)
         _note(bot, "giving up after retries; captcha left unanswered")
+        save_debug("wrong")
         return finish("failed")
     except Exception as e:  # never crash the calling bot
         _note(bot, "unexpected error: %s: %s" % (type(e).__name__, e))

@@ -9,3 +9,4 @@ __pycache__/
 *.pyc
 .env
 fullme_train.state*
+captcha_debug/
