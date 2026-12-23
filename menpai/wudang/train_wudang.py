@@ -51,6 +51,14 @@ def strip_echo(text):
     return "\n".join(l for l in text.splitlines() if not l.strip().startswith(">>>")).strip()
 
 
+# "你附近没有 guxu 这个人" / "这里没有这个人" / "没有 guxu 这个人": teacher not in this room.
+TEACHER_MISSING_RE = re.compile(r"附近没有|没有这个人|没有\s*\S{0,12}\s*这个人")
+
+
+def teacher_missing(text):
+    return bool(TEACHER_MISSING_RE.search(text or ""))
+
+
 def ensure_at_zixiao(bot):
     """Ensure online and standing in 紫霄殿."""
     if not bot.ensure_online():
@@ -342,10 +350,18 @@ def do_learn_skills(bot, targets):
                 log(f"Reached teacher/prereq cap for {skill}: {clean[-120:]}")
                 break
 
-            if "没有这个人" in clean:
-                log("guxu not here, recovering to 紫霄殿...")
+            if teacher_missing(clean):
+                # Not a skill problem: we are simply not in 紫霄殿 (e.g. left in 客房
+                # after sleeping / reconnecting). Walk back and retry the same skill;
+                # never count this as non-progress.
+                log(f"guxu not here while learning {skill}, recovering to 紫霄殿...")
                 if not ensure_at_zixiao(bot):
-                    return False
+                    log("ensure_at_zixiao failed; retrying w;w back toward 紫霄殿")
+                    for d in BACK_FROM_BED:
+                        bot.send(d, wait=2.5, quiet=0.5)
+                    if not ensure_at_zixiao(bot):
+                        log("still cannot reach 紫霄殿; waiting 10s before retrying")
+                        time.sleep(10)
                 continue
 
             if "进步" in clean or "心得" in clean:

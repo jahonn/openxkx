@@ -1,0 +1,520 @@
+#!/usr/bin/env python3
+"""Automatic PKUXKX fullme captcha solver using Google AI Studio (Gemini Vision).
+
+PKUXKX shows a fullme captcha as a link such as
+http://fullme.pkuxkx.net/robot.php?filename=... . The page embeds a JPEG under
+b2evo_captcha_tmp/. Reloading the same page redraws the random noise while the
+Chinese characters stay the same, so several frames of one captcha can be
+compared.
+
+Only the Python standard library is used.
+
+Configuration (environment first, then <OPENXKX_DIR or repo root>/.env):
+  GEMINI_API_KEY          Google AI Studio API key (required for recognition)
+  OPENXKX_GEMINI_MODEL    model name (default: gemini-3.1-flash-lite)
+
+CLI:
+  python3 common/fullme.py --test-images a.jpg [b.jpg ...]   recognize local images
+  python3 common/fullme.py --solve                          run one fullme on the live daemon
+  python3 common/fullme.py --fetch URL [--out DIR]          download captcha frames (debug)
+"""
+import base64
+import html as html_lib
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+DEFAULT_MODEL = "gemini-3.1-flash-lite"
+# Tried in order when the chosen model is unavailable (404), rate limited (429) or overloaded (503).
+FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash")
+API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+UA = "Mozilla/5.0 (openxkx fullme solver)"
+
+FULLME_URL_RE = re.compile(r"https?://fullme\.pkuxkx\.net/robot\.php\?[^\s<>\"'\u3000]+", re.I)
+IMG_SRC_RE = re.compile(r"""<img[^>]*\bsrc\s*=\s*["']?([^"'\s>]+)""", re.I)
+CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]+")
+
+SUCCESS_TEXT = "精神一振"
+WRONG_TEXTS = ("再来一次试试", "好像什么都没有发生")
+COOLDOWN_RE = re.compile(r"刚刚用过这个命令不久|还要.*?才能再用")
+PENDING_TEXT = "还没有完成"
+
+PROMPT = (
+    "You are solving a Chinese captcha (fullme) from the text game PKUXKX.\n"
+    "The attached images are frames of ONE captcha: reloading the page redraws the random "
+    "noise, lines, rotation and occlusion, but the characters stay the same. Compare frames.\n"
+    "IMPORTANT: this captcha is not always plain OCR. The game, the captcha web page, or text "
+    "drawn inside the image itself may give a rule or hint about WHICH characters to pick, "
+    "find or in which ORDER to enter them (for example: only characters inside brackets, "
+    "characters of a certain colour or direction, a specific position, reversed order).\n"
+    "Steps:\n"
+    "1. Read any rule/hint in the MUD output text, in the web page text, and any prompt text "
+    "inside the image itself.\n"
+    "2. If there is such a rule/hint, apply it to select/find/order the exact target Chinese "
+    "characters. If there is no special hint, read the main Chinese captcha characters "
+    "(usually 2, sometimes 2-4) across the frames.\n"
+    "3. Output ONLY the final target Chinese characters to submit, with no punctuation, "
+    "no brackets, no spaces, no pinyin and no explanation.\n"
+    "注意：验证码可能附带规则或提示（游戏输出、网页文字或图片内文字），说明要选哪些字、找哪些字或按什么顺序输入。"
+    "请先阅读并应用这些提示；没有特殊提示时，识别各帧中相同的主要汉字。只输出最终要提交的汉字。"
+)
+
+
+class FullmeError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- config
+def parse_env_text(text):
+    """Parse KEY=VALUE lines (.env syntax: comments, optional 'export', quotes)."""
+    out = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]
+        elif " #" in v:
+            v = v.split(" #", 1)[0].rstrip()
+        if k:
+            out[k] = v
+    return out
+
+
+def load_env(data_dir=None):
+    """Return config dict: <data_dir>/.env values, overridden by os.environ."""
+    data_dir = data_dir or os.environ.get("OPENXKX_DIR") or REPO_ROOT
+    cfg = {}
+    path = os.path.join(data_dir, ".env")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            cfg.update(parse_env_text(f.read()))
+    except OSError:
+        pass
+    for k in ("GEMINI_API_KEY", "OPENXKX_GEMINI_MODEL"):
+        if os.environ.get(k):
+            cfg[k] = os.environ[k]
+    return cfg
+
+
+def get_api_key(data_dir=None):
+    return (load_env(data_dir).get("GEMINI_API_KEY") or "").strip() or None
+
+
+def get_model(data_dir=None):
+    return (load_env(data_dir).get("OPENXKX_GEMINI_MODEL") or "").strip() or DEFAULT_MODEL
+
+
+# ---------------------------------------------------------------- images
+def extract_fullme_url(text):
+    m = FULLME_URL_RE.search(text or "")
+    return m.group(0).rstrip(".,;)") if m else None
+
+
+def extract_image_url(html, page_url):
+    """Find the captcha image in the robot.php HTML and resolve it against page_url."""
+    srcs = IMG_SRC_RE.findall(html or "")
+    pick = None
+    for s in srcs:
+        if "b2evo_captcha_tmp" in s:
+            pick = s
+            break
+    if pick is None:
+        for s in srcs:
+            if re.search(r"\.(jpe?g|png|gif)(\?|$)", s, re.I):
+                pick = s
+                break
+    if pick is None:
+        m = re.search(r"""["'(]?((?:\./|/|https?://)[^"'()\s]*b2evo_captcha_tmp/[^"'()\s]+)""", html or "")
+        pick = m.group(1) if m else None
+    if not pick:
+        return None
+    pick = pick.replace("&amp;", "&")
+    return urllib.parse.urljoin(page_url, pick)
+
+
+def _http_get(url, timeout=15):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Cache-Control": "no-cache"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(), (r.headers.get("Content-Type") or "")
+
+
+def _is_image(data):
+    return data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or data[:6] in (b"GIF87a", b"GIF89a")
+
+
+def fetch_captcha_frames(page_url, frames=3, interval=0.4, getter=None, sleep=time.sleep):
+    """Fetch up to frames images of the same captcha by reloading robot.php.
+
+    Returns a list of distinct image byte strings (duplicates removed).
+    """
+    return fetch_captcha(page_url, frames=frames, interval=interval, getter=getter, sleep=sleep)[0]
+
+
+def html_to_text(html):
+    """Visible text of the robot.php page: drop scripts/styles/tags, unescape entities."""
+    if not html:
+        return ""
+    t = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1\s*>", " ", html)
+    t = re.sub(r"(?s)<!--.*?-->", " ", t)
+    t = re.sub(r"(?i)<\s*(br|/p|/div|/h[1-6]|/li|/tr|/html)\b[^>]*>", "\n", t)
+    t = re.sub(r"<[^>]*>", " ", t)
+    t = html_lib.unescape(t)
+    lines = [re.sub(r"[ \t\u3000]+", " ", l).strip() for l in t.splitlines()]
+    return "\n".join(l for l in lines if l)
+
+
+def mud_hint_text(mud_output):
+    """Relevant MUD text around the fullme link: server lines only, no chat/echo."""
+    return _server_lines(mud_output or "").strip()
+
+
+def fetch_captcha(page_url, frames=3, interval=0.4, getter=None, sleep=time.sleep):
+    """Fetch captcha frames plus the visible text of the robot.php page.
+
+    Returns (images, page_text). images is a list of distinct image bytes.
+    """
+    getter = getter or _http_get
+    out, seen, texts = [], set(), []
+    last_err = None
+    for i in range(max(1, frames)):
+        if i:
+            sleep(interval)
+        try:
+            body, ctype = getter(page_url)
+            if _is_image(body):
+                img = body
+            else:
+                html = body.decode("utf-8", "replace")
+                txt = html_to_text(html)
+                if txt and txt not in texts:
+                    texts.append(txt)
+                img_url = extract_image_url(html, page_url)
+                if not img_url:
+                    last_err = "captcha image not found in page (expired?)"
+                    continue
+                sep = "&" if "?" in img_url else "?"
+                img, _ = getter(img_url + sep + "_=" + str(int(time.time() * 1000)))
+                if not _is_image(img):
+                    last_err = "captcha image URL did not return an image"
+                    continue
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            last_err = "fetch failed: " + type(e).__name__
+            continue
+        if img in seen:
+            continue
+        seen.add(img)
+        out.append(img)
+    if not out and last_err:
+        raise FullmeError(last_err)
+    # Merge page texts from reloads (hints may differ slightly between reloads).
+    merged = []
+    for t in texts:
+        for line in t.splitlines():
+            if line not in merged:
+                merged.append(line)
+    return out, "\n".join(merged)
+
+
+# ---------------------------------------------------------------- gemini
+def sanitize_answer(text):
+    """Keep only Chinese characters from the model reply."""
+    if not text:
+        return ""
+    groups = CJK_RE.findall(text)
+    if not groups:
+        return ""
+    # Prefer a line that is purely the answer; otherwise join all CJK runs.
+    for line in text.splitlines():
+        stripped = re.sub(r"[\s\W_]+", "", line)
+        if stripped and CJK_RE.fullmatch(stripped) and 1 <= len(stripped) <= 6:
+            return stripped
+    return "".join(groups)
+
+
+def _mime(img):
+    if img[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if img[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return "image/jpeg"
+
+
+def build_request_body(images, mud_hint=None, page_hint=None):
+    text = PROMPT
+    text += "\n\n--- MUD output of the fullme command (may contain a rule/hint) ---\n"
+    text += (mud_hint or "").strip() or "(none)"
+    text += "\n\n--- Captcha web page (robot.php) visible text (may contain a rule/hint) ---\n"
+    text += (page_hint or "").strip() or "(none)"
+    parts = [{"text": text}]
+    for img in images:
+        parts.append({"inline_data": {"mime_type": _mime(img),
+                                      "data": base64.b64encode(img).decode("ascii")}})
+    return {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {"temperature": 0, "maxOutputTokens": 2048},
+    }
+
+
+def parse_gemini_response(data):
+    """Extract text from a generateContent JSON response (dict or bytes/str)."""
+    if isinstance(data, (bytes, bytearray)):
+        data = data.decode("utf-8", "replace")
+    if isinstance(data, str):
+        data = json.loads(data)
+    cands = data.get("candidates") or []
+    if not cands:
+        fb = data.get("promptFeedback") or {}
+        raise FullmeError("gemini returned no candidates" + (" (" + fb["blockReason"] + ")" if fb.get("blockReason") else ""))
+    parts = ((cands[0].get("content") or {}).get("parts")) or []
+    return "".join(p.get("text", "") for p in parts if not p.get("thought"))
+
+
+def recognize(images, api_key=None, model=None, timeout=40, opener=None, mud_hint=None, page_hint=None,
+              fallbacks=None):
+    """Ask Gemini to read the captcha. Returns sanitized Chinese characters ('' if none).
+
+    The API key is sent only in the x-goog-api-key header and never included in
+    errors or logs. If the model is unavailable, rate limited or overloaded,
+    FALLBACK_MODELS are tried in order.
+    """
+    api_key = api_key or get_api_key()
+    if not api_key:
+        raise FullmeError("GEMINI_API_KEY not set")
+    if not images:
+        raise FullmeError("no captcha images")
+    model = model or get_model()
+    chain = [model] + [m for m in (FALLBACK_MODELS if fallbacks is None else fallbacks) if m != model]
+    last = None
+    for i, m in enumerate(chain):
+        try:
+            return _recognize_once(images, api_key, m, timeout, opener, mud_hint, page_hint)
+        except FullmeError as e:
+            last = e
+            if not any(c in str(e) for c in ("HTTP 404", "HTTP 429", "HTTP 500", "HTTP 503")):
+                raise
+    raise last
+
+
+def _recognize_once(images, api_key, model, timeout, opener, mud_hint, page_hint):
+    url = API_URL.format(model=urllib.parse.quote(model, safe="-._"))
+    body = json.dumps(build_request_body(images, mud_hint, page_hint)).encode("utf-8")
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    })
+    opener = opener or urllib.request.urlopen
+    try:
+        with opener(req, timeout=timeout) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        msg = ""
+        try:
+            err = json.loads(e.read().decode("utf-8", "replace"))
+            msg = (err.get("error") or {}).get("status") or (err.get("error") or {}).get("message", "")
+        except Exception:
+            pass
+        raise FullmeError(("gemini HTTP %s %s" % (e.code, msg)).strip().replace(api_key, "***"))
+    except (urllib.error.URLError, OSError) as e:
+        raise FullmeError("gemini request failed: " + type(e).__name__)
+    return sanitize_answer(parse_gemini_response(raw))
+
+
+# ---------------------------------------------------------------- game flow
+def _note(bot, msg):
+    try:
+        bot.note("fullme: " + msg)
+    except Exception:
+        pass
+
+
+def _send(bot, cmd, wait=5.0):
+    fn = getattr(bot, "cmd", None) or bot.send
+    try:
+        return fn(cmd, wait=wait) or ""
+    except TypeError:
+        return fn(cmd) or ""
+
+
+def _server_lines(text):
+    # Ignore command echoes and other players' chat lines when classifying replies.
+    keep = []
+    for l in (text or "").splitlines():
+        s = l.strip()
+        if s.startswith(">>>") or s.startswith("【") or re.match(r"^[^:：]{1,30}\([^)]+\):", s):
+            continue
+        keep.append(l)
+    return "\n".join(keep)
+
+
+def classify_reply(text):
+    t = _server_lines(text)
+    if SUCCESS_TEXT in t:
+        return "success"
+    if COOLDOWN_RE.search(t):
+        return "cooldown"
+    if extract_fullme_url(t):
+        return "url"
+    if PENDING_TEXT in t and "fullme" in t:
+        return "pending"
+    if any(w in t for w in WRONG_TEXTS):
+        return "wrong"
+    if "没有请求" in t:
+        return "none"
+    return "other"
+
+
+def solve_fullme(bot, frames=3, max_submit=2, fetcher=None, recognizer=None, api_key=None):
+    """Run one fullme and answer it with Gemini.
+
+    Returns True on success ("你突然感到精神一振"). Never raises for expected
+    failures (missing key, API error, cooldown); details go to bot.log.
+    Result details are stored in solve_fullme.last_status.
+    """
+    solve_fullme.last_status = "unknown"
+    fetcher = fetcher or fetch_captcha
+    recognizer = recognizer or recognize
+    api_key = api_key or get_api_key()
+    if not api_key:
+        _note(bot, "GEMINI_API_KEY not set; cannot auto-solve")
+        solve_fullme.last_status = "nokey"
+        return False
+
+    def finish(status, ok=False):
+        solve_fullme.last_status = status
+        return ok
+
+    try:
+        out = _send(bot, "fullme", wait=5.0)
+        state = classify_reply(out)
+        if state == "success":
+            _note(bot, "already succeeded")
+            return finish("success", True)
+        if state == "cooldown":
+            _note(bot, "cooldown: " + " ".join(_server_lines(out).split())[:80])
+            return finish("cooldown")
+        if state == "pending":
+            _note(bot, "previous fullme unfinished and no link shown; abandoning with fullme 1")
+            for _ in range(3):
+                a = _send(bot, "fullme 1", wait=4.0)
+                if classify_reply(a) == "success":
+                    return finish("success", True)
+                if "太遗憾" in a or "没有请求" in a:
+                    break
+            out = _send(bot, "fullme", wait=5.0)
+            state = classify_reply(out)
+            if state == "cooldown":
+                _note(bot, "cooldown after abandoning previous fullme")
+                return finish("cooldown")
+            if state == "success":
+                return finish("success", True)
+        mud_hint = mud_hint_text(out)
+        url = extract_fullme_url(_server_lines(out))
+        if not url:
+            _note(bot, "no captcha link in reply (state=%s): " % state + " ".join(_server_lines(out).split())[:100])
+            return finish("nourl")
+
+        for attempt in range(1, max_submit + 1):
+            try:
+                got = fetcher(url, frames=frames)
+            except Exception as e:
+                _note(bot, "captcha download failed: %s" % e)
+                return finish("fetch_error")
+            if isinstance(got, tuple):
+                images, page_hint = got[0], (got[1] if len(got) > 1 else "")
+            else:
+                images, page_hint = got, ""
+            if not images:
+                _note(bot, "captcha download returned no images")
+                return finish("fetch_error")
+            try:
+                try:
+                    answer = recognizer(images, api_key=api_key, mud_hint=mud_hint, page_hint=page_hint)
+                except TypeError:
+                    try:
+                        answer = recognizer(images, api_key=api_key)
+                    except TypeError:
+                        answer = recognizer(images)
+            except Exception as e:
+                _note(bot, "gemini recognition failed: %s" % e)
+                return finish("api_error")
+            answer = sanitize_answer(answer)
+            if not (1 <= len(answer) <= 6):
+                _note(bot, "attempt %d: unusable recognition %r" % (attempt, answer))
+                continue
+            rep = _send(bot, "fullme " + answer, wait=5.0)
+            st = classify_reply(rep)
+            if st == "success":
+                _note(bot, "success with answer %s (attempt %d)" % (answer, attempt))
+                return finish("success", True)
+            if st == "cooldown":
+                _note(bot, "cooldown while submitting")
+                return finish("cooldown")
+            _note(bot, "attempt %d: answer %s not accepted (state=%s)" % (attempt, answer, st))
+        _note(bot, "giving up after retries; captcha left unanswered")
+        return finish("failed")
+    except Exception as e:  # never crash the calling bot
+        _note(bot, "unexpected error: %s: %s" % (type(e).__name__, e))
+        return finish("error")
+
+
+solve_fullme.last_status = None
+
+
+# ---------------------------------------------------------------- CLI
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--test-images" in argv:
+        files = [f for f in argv[argv.index("--test-images") + 1:] if not f.startswith("--")]
+        if not files:
+            print("usage: fullme.py --test-images img1.jpg [img2.jpg ...]")
+            return 2
+        if not get_api_key():
+            print("GEMINI_API_KEY not set (environment or .env)")
+            return 3
+        images = [open(f, "rb").read() for f in files]
+        model = get_model()
+        t0 = time.time()
+        try:
+            ans = recognize(images, model=model)
+        except FullmeError as e:
+            print("model=%s error: %s" % (model, e))
+            return 1
+        print("model=%s images=%d answer=%s (%.1fs)" % (model, len(images), ans, time.time() - t0))
+        return 0
+    if "--fetch" in argv:
+        url = argv[argv.index("--fetch") + 1]
+        outdir = argv[argv.index("--out") + 1] if "--out" in argv else "."
+        frames = fetch_captcha_frames(url)
+        for i, img in enumerate(frames, 1):
+            p = os.path.join(outdir, "fullme_frame_%d.jpg" % i)
+            with open(p, "wb") as f:
+                f.write(img)
+            print(p, len(img))
+        return 0
+    if "--solve" in argv:
+        from base.bot import Bot
+        bot = Bot()
+        ok = solve_fullme(bot)
+        print(json.dumps({"ok": ok, "status": solve_fullme.last_status}, ensure_ascii=False))
+        return 0 if ok else 1
+    print(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -149,6 +149,22 @@ print(nav.where())
 nav.go_to("复真观二层")
 ```
 
+### fullme 自动验证（`common/fullme.py`）
+
+`common/fullme.py` 用 Google AI Studio 的 Gemini 视觉模型识别 fullme 验证码，只用 Python 标准库：
+
+- 从 `fullme` 命令输出中取出 `robot.php` 链接，重复加载页面取得多帧图片（每帧干扰不同、汉字相同），同时提取网页上的可见文字。
+- 把多帧图片、`fullme` 命令的游戏输出文字和网页文字一起交给 Gemini；提示词要求先阅读游戏输出、网页或图片里的规则/提示（要选哪些字、按什么顺序），没有特殊提示时识别各帧中相同的主要汉字，只输出最终要提交的汉字。
+- 提交 `fullme <答案>`，看到「你突然感到精神一振」即成功；答错会重新取图再试一次。遇到冷却、上一次未完成的 fullme（用 `fullme 1` 放弃后重开）、缺少 API key 或接口报错时，只记录到 `bot.log` 并返回失败，不会让调用方崩溃。
+- `menpai/wudang/wdq.py` 在冲虚道长提示需要 fullme 时自动调用它，成功后继续做任务；失败后至少等 5 分钟（冷却时 15 分钟）再试。
+
+配置：`GEMINI_API_KEY`（必需）和可选的 `OPENXKX_GEMINI_MODEL`（默认 `gemini-3.1-flash-lite`；模型不可用、限流或过载时依次改用 `gemini-3.5-flash-lite`、`gemini-3.5-flash`）。优先读环境变量，其次读数据目录下的 `.env`（已被 `.gitignore` 忽略，建议 `chmod 600`）。
+
+```bash
+python3 common/fullme.py --test-images a.jpg b.jpg c.jpg   # 只识别本地图片，不进游戏
+python3 common/fullme.py --solve                          # 在已登录的守护进程上做一次 fullme
+```
+
 ### 测试
 
 ```bash

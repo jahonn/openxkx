@@ -15,6 +15,7 @@ if REPO_ROOT not in sys.path:
 
 from base.bot import Bot
 from menpai.wudang import wudang_quests as wq
+from common import fullme
 
 DIR = os.environ.get("OPENXKX_DIR") or REPO_ROOT
 RAW = os.path.join(DIR, "session.raw.log")
@@ -411,6 +412,32 @@ class Q:
         return False
 
     # ---------- quest helpers ----------
+    def handle_fullme_block(self):
+        """冲虚 refuses quests until fullme. Try the Gemini auto-solver.
+
+        Returns True if fullme succeeded (caller should ask again). After a failure,
+        wait before trying again so a cooldown or missing key is not hammered.
+        """
+        now = time.time()
+        if now < getattr(self, "_fullme_next_try", 0):
+            return False
+        log("trying automatic fullme (Gemini)")
+        try:
+            ok = fullme.solve_fullme(self.bot)
+        except Exception as e:
+            ok = False
+            log(f"automatic fullme error: {type(e).__name__}")
+        status = getattr(fullme.solve_fullme, "last_status", None)
+        if ok:
+            log("automatic fullme succeeded")
+            self.fullme_block = False
+            self._fullme_next_try = 0
+            return True
+        wait = 15 * 60 if status == "cooldown" else 5 * 60
+        self._fullme_next_try = time.time() + wait
+        log(f"automatic fullme failed (status={status}); retry allowed in {wait // 60} min")
+        return False
+
     def ask_quest(self):
         out = ""
         for _ in range(3):
@@ -1312,6 +1339,8 @@ class Q:
         idle = 0
         while time.monotonic() < deadline:
             if self.fullme_block:
+                if self.handle_fullme_block():
+                    continue
                 log("fullme block detected; stopping quest loop")
                 break
             if time.time() - getattr(self, "_last_supply", 0) > 90:
@@ -1332,8 +1361,10 @@ class Q:
                     self.to_shifang()
                 self.cancel("unfinished")
                 continue
-            if "fullme" in c:
+            if "fullme" in c or "我看你是机器人" in c:
                 log("冲虚 demands fullme: " + " ".join(c.split())[:100])
+                if self.handle_fullme_block():
+                    continue
                 self.fullme_block = True
                 break
             if "阵法演练" in c or "五行阵" in c:
