@@ -49,6 +49,11 @@ def raw_since(pos):
     return t
 
 
+# 道德经 page header: '第二十六章' or '第二十章(1)' (verified 2026-12-23 on 道德经「上卷」).
+DAODE_HEAD_RE = re.compile(r"^第([零一二三四五六七八九十百\d]+)章(?:\((\d+)\))?\s*$")
+# 诵经 quest wording for 道德经: '据说要诵唱道德经「上卷」的第二十六章。'
+DAODE_QUEST_RE = re.compile(r"诵唱(道德经「[上下]卷」)的第([零一二三四五六七八九十百\d]+)章")
+
 PAGE_FOOT_RE = re.compile(
     r"^\s*(\S+?)\s+第([零一二三四五六七八九十百两\d]+)页/总([零一二三四五六七八九十百两\d]+)页")
 
@@ -81,14 +86,16 @@ def parse_page(text, n=None, cn_num=None):
         if lines[j].strip():
             head = lines[j].strip()
             break
-    hm = re.match(r"^(.+?)\((\d+)\)\s*$", head or "")
+    # 道德经 first: '第二十章(1)' would otherwise match the 庄子 '<chapter>(<n>)' form.
+    dm = DAODE_HEAD_RE.match(head or "")
+    hm = None if dm else re.match(r"^(.+?)\((\d+)\)\s*$", head or "")
     body, end = [], None
     for k in range(start + 1, len(lines)):
         if re.match(r"^\s*={10,}\s*$", lines[k]):
             end = k
             break
         body.append(lines[k])
-    if not hm or end is None:
+    if not (hm or dm) or end is None:
         return None
     ptext = re.sub(r"\s+", "", "".join(body).replace("=", ""))
     page, total, book = n, None, None
@@ -99,6 +106,13 @@ def parse_page(text, n=None, cn_num=None):
             page = cn_num(fm.group(2))
             total = cn_num(fm.group(3))
             break
+    if dm:
+        # 道德经 pages: header '第二十六章' or, when a chapter spans several
+        # pages, '第二十章(1)'. Model it as chapter '道德经', section = chapter
+        # number, part = page index inside the chapter.
+        return {"book": book, "chapter": "道德经", "section": Q.cn_num(dm.group(1)),
+                "part": int(dm.group(2) or 1),
+                "page": page, "total": total, "text": ptext}
     return {"book": book, "chapter": hm.group(1), "section": int(hm.group(2)),
             "page": page, "total": total, "text": ptext}
 
@@ -1259,6 +1273,35 @@ class Q:
         r = self.where()
         return r == place or (place == "客房" and r in ("食物客房", "睡觉客房"))
 
+    def daode_first_part(self, info):
+        """If the lookup landed on a later page of a split 道德经 chapter, step back to part 1."""
+        while info.get("part", 1) > 1 and info["page"] > 1:
+            prev = self.read_page(info["page"] - 1)
+            if not prev or prev.get("chapter") != "道德经" or prev["section"] != info["section"]:
+                break
+            info = prev
+        return info
+
+    def chant_daode_rest(self, info, book):
+        """Chant later pages of a 道德经 chapter that spans several pages.
+
+        Headers like '第二十章(1)', '第二十章(2)' mark the parts. Stops early if
+        the quest already reports completion.
+        """
+        p = info["page"]
+        part = info.get("part", 1)
+        while p and p < (info.get("total") or 0):
+            tail = clean(self.bot.pull() or "")
+            if re.search(r"诵唱完|布置的功课|可以回去向他要奖赏|对道家养生术的理解", tail):
+                return
+            nxt = self.read_page(p + 1)
+            if not nxt or nxt.get("chapter") != "道德经" or nxt["section"] != info["section"] \
+                    or nxt.get("part", 1) != part + 1:
+                return
+            log(f"songjing: 道德经 chapter {info['section']} continues on page {nxt['page']} (part {nxt.get('part')})")
+            self.chant(nxt["page"], nxt["text"])
+            p, part = nxt["page"], nxt.get("part", 1)
+
     def chant(self, page, text):
         """Send 'chanting <page> <text>' and wait until chanting finishes."""
         pos_before = None
@@ -1291,12 +1334,17 @@ class Q:
 
     def do_songjing(self, text):
         m = re.search(r"诵唱(\S+?)的(\S+?)\((\d+)\)", text)
+        dm = None if m else DAODE_QUEST_RE.search(text)
         loc = re.search(r"要在(\S+?)熟读典籍", text)
-        if not m:
+        if not m and not dm:
             self.to_shifang()
             self.cancel("songjing parse failed")
             return False
-        book, chapter, section = m.group(1), m.group(2), int(m.group(3))
+        if dm:
+            # 道德经 quests name the chapter in Chinese numerals and no section.
+            book, chapter, section = dm.group(1), "道德经", self.cn_num(dm.group(2))
+        else:
+            book, chapter, section = m.group(1), m.group(2), int(m.group(3))
         place = loc.group(1) if loc else "?"
         st = self.bot.hpbrief()
         exp = st.get("exp", 0) or 0
@@ -1373,7 +1421,11 @@ class Q:
         r, ex, tail = self.look()
         if re.search(r"土匪|强盗|蒙面人|山贼", tail or ""):
             return self.songjing_abort(f"songjing: hostile NPC at {place}")
+        if dm:
+            info = self.daode_first_part(info)
         self.chant(info["page"], info["text"])
+        if dm:
+            self.chant_daode_rest(info, book)
 
         # Loose/kept copies that are not the outstanding borrowed book are
         # refused by 知客道长 ("似乎不符"); keep them for later 诵经 quests.

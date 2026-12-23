@@ -1,5 +1,6 @@
 """Offline tests for 诵经 page parsing, book-title detection and fast page lookup."""
 import os
+import re
 import sys
 import unittest
 
@@ -146,6 +147,46 @@ class FindTests(unittest.TestCase):
         self.assertIsNone(info)
         self.assertEqual(q.dropped, [])
         self.assertLess(len(q.reads), 10)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+DDJ26 = page_text("第二十六章", "重为轻根静为躁君", "道德经「上卷」", "二十八", "四十五")
+DDJ20A = page_text("第二十章(1)", "绝学无忧唯之与阿", "道德经「上卷」", "二十一", "四十五")
+DDJ20B = page_text("第二十章(2)", "若无所归众人皆有余", "道德经「上卷」", "二十二", "四十五")
+
+
+class DaodejingTests(unittest.TestCase):
+    def test_parse_single_page_chapter(self):
+        info = wdq.parse_page(DDJ26, 28)
+        self.assertEqual(info["book"], "道德经「上卷」")
+        self.assertEqual(info["chapter"], "道德经")
+        self.assertEqual(info["section"], 26)
+        self.assertEqual(info["part"], 1)
+        self.assertEqual(info["page"], 28)
+        self.assertEqual(info["total"], 45)
+        self.assertIn("重为轻根", info["text"])
+
+    def test_parse_split_chapter_parts(self):
+        a = wdq.parse_page(DDJ20A, 21)
+        b = wdq.parse_page(DDJ20B, 22)
+        self.assertEqual((a["section"], a["part"]), (20, 1))
+        self.assertEqual((b["section"], b["part"]), (20, 2))
+
+    def test_quest_wording(self):
+        text = "冲虚道长说道：「今天全派弟子要在天柱峰下熟读典籍，据说要诵唱道德经「上卷」的第二十六章。道教典籍可以从复真观找到或者找知客道长租借！」"
+        m = wdq.DAODE_QUEST_RE.search(text)
+        self.assertIsNotNone(m)
+        self.assertEqual(m.group(1), "道德经「上卷」")
+        self.assertEqual(wdq.Q.cn_num(m.group(2)), 26)
+        self.assertIsNone(re.search(r"诵唱(\S+?)的(\S+?)\((\d+)\)", text))
+
+    def test_zhuangzi_still_parsed(self):
+        info = wdq.parse_page(ZA, 19)
+        self.assertEqual(info["chapter"], "庄子·杂篇·让王")
+        self.assertNotIn("part", info)
 
 
 if __name__ == "__main__":
