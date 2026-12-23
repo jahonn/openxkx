@@ -57,8 +57,13 @@ OPPOSITE = {
 }
 
 # (command, expected room name, expected exits or None).  exits are checked as a set.
-# 临安府 leg: from the public source snapshot (gukt/pkuxkx-utf8, 2021), not yet walked live.
+# 临安府 leg: live travel 临安府 arrives at 客店 (d/hangzhou/kedian.c);
+# 客店 -> 八字桥 -> 岳飞墓 verified against gukt/pkuxkx-utf8 (all steps symmetric/reversible).
 LINAN_TO_TOMB = [
+    ("n", "明庆寺", None),
+    ("w", "御街", None),
+    ("s", "大理寺", None),
+    ("se", "八字桥", None),
     ("e", "中和楼", None),
     ("ne", "下瓦子", None),
     ("e", "点心铺", None),
@@ -77,7 +82,7 @@ LINAN_TO_TOMB = [
     ("n", "墓前广场", {"n", "s"}),
     ("n", "岳飞墓", {"nw", "s"}),
 ]
-LINAN_ARRIVAL = "八字桥"
+LINAN_ARRIVAL = "客店"
 
 # 襄阳客店 -> 紫霄殿, recorded live 2026-12-23 19:02-19:05 (room name + exits).
 XIANGYANG_TO_ZIXIAO = [
@@ -127,6 +132,7 @@ XIANGYANG_TO_ZIXIAO = [
 
 FIGHT_RE = re.compile(r"看起来想杀死你|正在与你战斗|对你喝道|挡住了你的去路|拦住你|你死了|你已经死了|眼前一黑|你的眼前一黑|攻击你|向你发动攻击")
 BLOCK_RE = re.compile(r"没有出路|不能移动|被挡住|无法通过|拦住")
+BUSY_RE = re.compile(r"压根快不起来|你上一个动作还没有完成|你正忙着呢|稍微等一下|忙着呢")
 ROOM_LINE_RE = re.compile(r"^\s*(\S.*?)\s+-\s*(.*)$")
 EXIT_RE = re.compile(r"这里(?:明显的|唯一的)?(?:出口|方向)有([^。]*)。")
 
@@ -229,10 +235,17 @@ class Trip:
         before = (self.room, self.exits)
         self._step_start = before
         self.last_fail_moved = False
-        out = self.bot.send(cmd, wait=4.0, quiet=0.8)
-        if self.check_danger(out):
-            self.look()
-            raise TripAbort("danger after %r" % cmd)
+        out = ""
+        for attempt in range(5):
+            out = self.bot.send(cmd, wait=4.0, quiet=0.8)
+            if self.check_danger(out):
+                self.look()
+                raise TripAbort("danger after %r" % cmd)
+            if BUSY_RE.search(strip(out)):
+                log("move %s busy/slow (attempt %d/5), waiting before retry" % (cmd, attempt + 1))
+                time.sleep(2.5)
+                continue
+            break
         if BLOCK_RE.search(strip(out)):
             log("move %s blocked: %s" % (cmd, strip(out).strip()[:80]))
             self.look()

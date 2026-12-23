@@ -20,12 +20,14 @@ LONG = {"n": "north", "s": "south", "e": "east", "w": "west", "ne": "northeast",
 class FakeBot:
     """Graph world built from the trip routes (rooms keyed by id, since names repeat)."""
 
-    def __init__(self, linan_arrival="八字桥", moral_gain=100, break_at=None):
+    def __init__(self, linan_arrival="客店", moral_gain=100, break_at=None, busy_once_at=None):
         self.nodes = {}
         self.moral = 0
         self.sent = []
         self.moral_gain = moral_gain
         self.break_at = break_at
+        self.busy_once_at = busy_once_at
+        self._busy_fired = False
         self.leg_moves = 0
         self._n = 0
         self._build(linan_arrival)
@@ -124,6 +126,9 @@ class FakeBot:
                 self.pos = wrong
                 self.nodes[wrong]["links"][opp] = wrong_from
                 return self.room_text()
+        if self.busy_once_at and self.name == self.busy_once_at and not self._busy_fired:
+            self._busy_fired = True
+            return "武当十八盘石阶陡峭如天梯，夹道乱石纵横，每迈一步都得稳住身形，压根快不起来。\n"
         self.pos = nxt
         return self.room_text()
 
@@ -144,7 +149,7 @@ class ParseTests(unittest.TestCase):
         frm = [mt.LINAN_ARRIVAL] + [n for _, n, _ in mt.LINAN_TO_TOMB[:-1]]
         rev = mt.reverse_steps([(c, f, e) for (c, _, e), f in zip(mt.LINAN_TO_TOMB, frm)])
         self.assertEqual(rev[0][1], "墓前广场")
-        self.assertEqual(rev[-1][1], "八字桥")
+        self.assertEqual(rev[-1][1], "客店")
         self.assertEqual(len(rev), len(mt.LINAN_TO_TOMB))
 
     def test_never_east_of_muqian_xiaodao(self):
@@ -189,6 +194,13 @@ class TripTests(unittest.TestCase):
         self.assertEqual(bot.name, "紫霄殿")
         self.assertEqual(rc, mt.EXIT_OK)
         self.assertNotIn("pingdiao", bot.sent)
+
+    def test_shibapan_busy_retries(self):
+        bot = FakeBot(busy_once_at="上十八盘")
+        rc = mt.Trip(bot, target=200, max_minutes=10).run()
+        self.assertEqual(rc, mt.EXIT_OK)
+        self.assertEqual(bot.name, "紫霄殿")
+        self.assertTrue(bot._busy_fired)
 
     def test_no_gain_stops(self):
         bot = FakeBot(moral_gain=0)
