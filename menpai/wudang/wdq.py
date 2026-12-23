@@ -13,7 +13,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from base.bot import Bot
+from base.bot import Bot, ANSI_RE
 from menpai.wudang import wudang_quests as wq
 from common import fullme
 
@@ -226,6 +226,12 @@ class Q:
                 self.mv("s"); continue
             if r == "龟泉":
                 self.mv("w"); continue
+            back = self.TEMPLE_RETURN.get(r)
+            if back:
+                self.mv(back); continue
+            if r == "太极真意阁":
+                # sect rescue room above 龙虎殿
+                self.mv("down"); continue
             if r == "东厢走廊":
                 self.mv("w"); continue
             if r == "俞岱岩住处":
@@ -710,6 +716,17 @@ class Q:
                 self.mv("up")
         return False
 
+    # One step from each inner-temple side room toward 十方堂. These rooms are
+    # chanting places, but to_shifang() used to answer "don't know route" for
+    # them, which would strand the character after chanting there.
+    TEMPLE_RETURN = {
+        "膳房": "w", "香积厨": "w",
+        "小道": "e", "静修阁": "e", "静修阁二楼": "down",
+        "西侧门": "e", "林前": "e",
+        "西廊": "e", "北侧门": "e",
+        "武器室": "s", "茶室": "n",
+    }
+
     # ---------- 诵经 / 还书 ----------
     # Routes from 十方堂 to safe, mapped temple rooms where chanting is allowed.
     # Each step is (direction, expected room name) and is verified by mv().
@@ -734,6 +751,24 @@ class Q:
         "小道": [("n", "紫霄殿"), ("n", "后堂"), ("w", "小道")],
         "西侧门": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("w", "西侧门")],
         "后门": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("n", "后门")],
+        # 左配殿 west is the guest room with the vegetarian meal.
+        "客房": [("n", "紫霄殿"), ("w", "左配殿"), ("w", "客房")],
+        "香积厨": [("n", "紫霄殿"), ("n", "后堂"), ("e", "膳房"), ("e", "香积厨")],
+        "静修阁": [("n", "紫霄殿"), ("n", "后堂"), ("w", "小道"), ("w", "静修阁")],
+        "静修阁二楼": [("n", "紫霄殿"), ("n", "后堂"), ("w", "小道"), ("w", "静修阁"), ("up", "静修阁二楼")],
+        "林前": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("w", "西侧门"), ("w", "林前")],
+        # 北侧门 itself is reachable; going west past it is blocked by 小道童.
+        "北侧门": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("w", "西廊"), ("w", "北侧门")],
+    }
+    # Chanting places this character cannot reach or that are not safe; the
+    # quest is still cancelled, but the log says why instead of "unmapped".
+    UNREACHABLE_CHANT_PLACES = {
+        "竹林小院": "behind 北侧门; 小道童 blocks west (师祖正在静修), needs high skill or 张三丰 disciple",
+        "小园": "east of 竹林小院, same block at 北侧门",
+        "小屋": "north of 竹林小院, same block at 北侧门",
+        "后殿": "northwest of 五老峰 past 南天门/飞升岩; 土匪 attack on sight (华阳岩)",
+        "两仪殿": "next to 后殿, same 土匪 area",
+        "三天门": "summit route past 二天门/巨岩 toward 金顶; cliff climbs need high dodge",
     }
     BOOK_RE = re.compile(r"([^\s│()]+?)\((Zhuang zi|Jing|Dao de jing|Daojing)\)", re.I)
 
@@ -778,7 +813,10 @@ class Q:
 
     def held_books(self):
         """Return [(book name, id)] of scripture books currently carried."""
-        inv = self.inventory()
+        # Book titles in 'i' can carry a colour prefix (e.g. '\x1b[2;37;0m庄子·内篇「上卷」').
+        # Left in place it made 'name == book' fail, so a successfully borrowed
+        # book looked missing and was returned again (12:19 西廊 cancel).
+        inv = ANSI_RE.sub("", self.inventory())
         found = []
         for name, bid in self.BOOK_RE.findall(inv):
             if "宝典" in name:
@@ -1251,6 +1289,10 @@ class Q:
         log(f"songjing: book={book} chapter={chapter}({section}) place={place} exp={exp}")
 
         if place not in self.SAFE_CHANT_PLACES:
+            why = self.UNREACHABLE_CHANT_PLACES.get(place)
+            if why:
+                log(f"songjing: place {place} unreachable/unsafe: {why}; skipping quest before borrowing")
+                return self.songjing_abort(f"songjing: unreachable place {place}")
             log(f"songjing: place {place} is not a verified safe temple room; skipping quest before borrowing")
             return self.songjing_abort(f"songjing: unsafe/unmapped place {place}")
 
