@@ -33,6 +33,23 @@ def clean(text):
     return "\n".join(l for l in text.splitlines() if not l.strip().startswith(">>>"))
 
 
+def classify_quest_reply(text):
+    """Identify the quest type in a cleaned ask-quest reply, or None."""
+    if not text:
+        return None
+    if "阵法演练" in text or "五行阵" in text:
+        return "zhenfa"
+    if "采气" in text:
+        return "caiqi"
+    if "炼丹" in text or "丹炉" in text:
+        return "liandan"
+    if "诵唱" in text or "诵经" in text:
+        return "songjing"
+    if "侠客" in text or "崔老汉" in text or "下山一趟" in text:
+        return "xiake"
+    return None
+
+
 def raw_size():
     return os.path.getsize(RAW)
 
@@ -1540,25 +1557,31 @@ class Q:
                     self.to_shifang()
                 self.cancel("unfinished")
                 continue
+            qtype = classify_quest_reply(c)
             if "fullme" in c or "我看你是机器人" in c:
-                log("冲虚 demands fullme: " + " ".join(c.split())[:100])
+                if qtype:
+                    log(f"fullme notice alongside {qtype} quest; solving fullme before executing quest")
+                else:
+                    log("冲虚 demands fullme: " + " ".join(c.split())[:100])
                 if self.handle_fullme_block():
-                    continue
-                self.fullme_block = True
-                break
-            if "阵法演练" in c or "五行阵" in c:
+                    if not qtype:
+                        continue
+                else:
+                    self.fullme_block = True
+                    break
+            if qtype == "zhenfa":
                 log("quest: 阵法")
                 self.do_zhenfa()
-            elif "采气" in c:
+            elif qtype == "caiqi":
                 log("quest: 采气")
                 self.do_caiqi()
-            elif "炼丹" in c or "丹炉" in c:
+            elif qtype == "liandan":
                 log("quest: 炼丹")
                 self.do_liandan()
-            elif "诵唱" in c or "诵经" in c:
+            elif qtype == "songjing":
                 log("quest: 诵经")
                 self.do_songjing(c)
-            elif "侠客" in c or "崔老汉" in c or "下山一趟" in c:
+            elif qtype == "xiake":
                 log("quest: 侠客 (combat) -> cancel: " + " ".join(c.split())[:120])
                 self.cancel("xiake skipped")
             else:
