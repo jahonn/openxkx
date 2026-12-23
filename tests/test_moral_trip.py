@@ -158,6 +158,35 @@ class ParseTests(unittest.TestCase):
             self.assertNotIn(bad, names)
 
 
+class LiveWestRouteTests(unittest.TestCase):
+    """The live route verified on 2026-12-24 04:08-04:10 goes west via 钱塘门 / 西湖."""
+
+    def test_route_uses_west_gate_and_not_east_gate(self):
+        names = [n for _, n, _ in mt.LINAN_TO_TOMB]
+        cmds = [c for c, _, _ in mt.LINAN_TO_TOMB]
+        self.assertEqual(names, ["明庆寺", "御街", "大理寺", "西大街", "钱塘门", "段家桥",
+                                 "孤山路", "孤山路", "小道", "小道", "墓前小道", "墓前小道",
+                                 "墓前广场", "岳飞墓"])
+        self.assertEqual(cmds, ["n", "w", "s", "w", "w", "w", "sw", "sw", "nu", "n", "e", "ne", "n", "n"])
+        for bad in ("东青门", "青石官道", "山路", "八字桥"):
+            self.assertNotIn(bad, names)
+
+    def test_reverse_matches_live_walk_back(self):
+        frm = [mt.LINAN_ARRIVAL] + [n for _, n, _ in mt.LINAN_TO_TOMB[:-1]]
+        rev = [c for c, _, _ in mt.reverse_steps([(c, f, e) for (c, _, e), f in zip(mt.LINAN_TO_TOMB, frm)])]
+        self.assertEqual(rev, "s s sw w s sd ne ne e e e n e s".split())
+
+    def test_live_east_dead_end_would_abort(self):
+        # 2026-12-24 04:00: live 山路 east of 东青门 only had west/southwest.
+        bot = FakeBot()
+        bot.pos = bot.linan
+        trip = mt.Trip(bot, target=100, max_minutes=5)
+        trip.look()
+        old_east = [("n", "明庆寺", None), ("w", "御街", None), ("s", "大理寺", None),
+                    ("se", "八字桥", None)]
+        self.assertFalse(trip.walk(old_east, record=True))
+
+
 class TripTests(unittest.TestCase):
     def setUp(self):
         self._log = mt.log

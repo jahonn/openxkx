@@ -10,13 +10,14 @@ Why: learning 太极神功 from 谷虚道长 is refused while 道德 is 0
 each time (source snapshot d/yuewangmu/yuefeimu.c, wiki newbie/daode).
 
 Safety model (every step is verified, any surprise stops the trip):
-  * outbound walking route inside 临安府 / 岳王墓 comes from the public source
-    snapshot and has never been walked live, so each step checks the room name
+  * outbound walking route inside 临安府 / 西湖 / 岳王墓 was walked live on
+    2026-12-24, and each step checks the room name
     AND the exits printed by look; on any mismatch, block, fight or death the
     script walks the exact reverse of the steps it verified, then takes the
     carriage to 襄阳 and the live-recorded mountain path back to 紫霄殿.
   * return path 襄阳客店 -> 紫霄殿 was walked live on 2026-12-23 19:02-19:05.
-  * never goes east of 墓前小道 (亭前小道 / 碎石路 / 风波亭: 盗墓高手, 大内高手, 秦桧).
+  * uses the west gate 钱塘门 and 西湖 孤山路 (verified live 2026-12-24); never goes
+    east from the second 墓前小道 (亭前小道 / 碎石路 / 风波亭: 盗墓高手, 大内高手, 秦桧).
   * never speaks in public channels (bot.py blocks speech commands).
   * single instance through train.lock (shared with train_wudang.py).
 
@@ -57,30 +58,29 @@ OPPOSITE = {
 }
 
 # (command, expected room name, expected exits or None).  exits are checked as a set.
-# 临安府 leg: live travel 临安府 arrives at 客店 (d/hangzhou/kedian.c);
-# 客店 -> 八字桥 -> 岳飞墓 verified against gukt/pkuxkx-utf8 (all steps symmetric/reversible).
+# 临安府 leg: live travel 临安府 arrives at 客店 (d/hangzhou/kedian.c).
+# The old east route out of 东青门 no longer exists live: on 2026-12-24 04:00 the 山路
+# east of 青石官道 had only west/southwest (southwest -> 山路 -> 钱塘北渡口), and
+# 青石官道 northeast leads to 盐官镇/嘉兴.  The live 临安 localmaps shows [岳王墓]
+# north of 孤山路 in 西湖, west of 钱塘门.
+# 客店 -> 钱塘门 -> 西湖 -> 岳飞墓 walked live 2026-12-24 04:08-04:10, reverse
+# walked 04:10 (room name + exits recorded).  Public path; never enters 亭前小道 /
+# 碎石路 / 风波亭 (east of the second 墓前小道).
 LINAN_TO_TOMB = [
-    ("n", "明庆寺", None),
-    ("w", "御街", None),
-    ("s", "大理寺", None),
-    ("se", "八字桥", None),
-    ("e", "中和楼", None),
-    ("ne", "下瓦子", None),
-    ("e", "点心铺", None),
-    ("ne", "榷场", None),
-    ("n", "东大街", None),
-    ("e", "东青门", None),
-    ("e", "青石官道", None),
-    ("e", "山路", None),
-    ("ne", "山路", None),
-    ("e", "山路", None),
-    ("ne", "山路", None),
-    ("e", "小道", {"n", "w"}),
-    ("n", "小道", {"e", "s", "n"}),
-    ("e", "墓前小道", {"s", "ne", "w"}),
-    ("ne", "墓前小道", {"n", "sw", "e"}),
-    ("n", "墓前广场", {"n", "s"}),
-    ("n", "岳飞墓", {"nw", "s"}),
+    ("n", "明庆寺", {"w", "e", "s", "n"}),
+    ("w", "御街", {"n", "s", "w", "e"}),
+    ("s", "大理寺", {"w", "e", "se", "n"}),
+    ("w", "西大街", {"w", "s", "n", "e"}),
+    ("w", "钱塘门", {"sw", "e", "w", "nw"}),
+    ("w", "段家桥", {"e", "n", "sw", "s"}),
+    ("sw", "孤山路", {"ne", "nu", "sw", "se"}),
+    ("sw", "孤山路", {"ne", "nu", "s", "se", "w"}),
+    ("nu", "小道", {"n", "sd"}),
+    ("n", "小道", {"s", "n", "e"}),
+    ("e", "墓前小道", {"w", "s", "ne"}),
+    ("ne", "墓前小道", {"e", "n", "sw"}),
+    ("n", "墓前广场", {"s", "n"}),
+    ("n", "岳飞墓", {"s", "nw"}),
 ]
 LINAN_ARRIVAL = "客店"
 

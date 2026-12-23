@@ -19,6 +19,7 @@ LONG = {"n": "north", "s": "south", "e": "east", "w": "west", "up": "up", "down"
         "nu": "northup", "sd": "southdown", "wu": "westup", "ed": "eastdown",
         "nw": "northwest", "se": "southeast", "sed": "southeastdown", "nwu": "northwestup",
         "swu": "southwestup", "swd": "southwestdown", "ned": "northeastdown",
+        "nwd": "northwestdown", "seu": "southeastup", "sw": "southwest", "ne": "northeast", "enter": "enter", "out": "out",
         "su": "southup", "nd": "northdown", "neu": "northeastup"}
 
 # Temple graph verified in game on 2026-12-23 (room -> {direction: room}).
@@ -64,11 +65,50 @@ GRAPH = {
     "一天门": {"e": "朝天宫", "s": "会仙桥"},
     "会仙桥": {"n": "一天门", "su": "天柱峰下"},
     "天柱峰下": {"nd": "会仙桥"},
-    "石阶": {"swu": "山路(展旗峰)", "wu": "龙虎殿"},
-    "龙虎殿": {"nu": "十方堂", "up": "太极真意阁"},
+    "石阶": {"swu": "山路(展旗峰)", "wu": "龙虎殿", "n": "上十八盘(顶)"},
+    "龙虎殿": {"nu": "十方堂", "up": "太极真意阁", "ed": "石阶"},
+    # 桃园木门 route, walked live 2026-12-24 04:17-04:20, back 04:20-04:22.
+    "上十八盘(顶)": {"s": "石阶", "sed": "上十八盘(c)", "enter": "岩洞"},
+    "岩洞": {"out": "上十八盘(顶)"},
+    "上十八盘(c)": {"n": "上十八盘(顶)", "nwu": "上十八盘(顶)", "s": "上十八盘(b)"},
+    "上十八盘(b)": {"nwu": "上十八盘(c)", "sed": "上十八盘(a)"},
+    "上十八盘(a)": {"e": "剑河桥", "nwu": "上十八盘(b)"},
+    "剑河桥": {"w": "上十八盘(a)", "nw": "石阶(龙泉观)"},
+    "石阶(龙泉观)": {"se": "剑河桥", "nd": "石阶(折南)", "w": "龙泉观"},
+    "龙泉观": {"e": "石阶(龙泉观)"},
+    "石阶(折南)": {"su": "石阶(龙泉观)", "e": "石阶(磨针井西)"},
+    "石阶(磨针井西)": {"w": "石阶(折南)", "se": "太子坡"},
+    "太子坡": {"nw": "石阶(磨针井西)", "ned": "磨针井", "su": "狮子峰"},
+    "狮子峰": {"nd": "太子坡"},
+    "磨针井": {"swu": "太子坡", "ne": "石阶(回龙观下)"},
+    "石阶(回龙观下)": {"sw": "磨针井", "ned": "回龙观"},
+    "回龙观": {"swu": "石阶(回龙观下)", "seu": "山路(谷口)", "nw": "好汉坡"},
+    "好汉坡": {"se": "回龙观"},
+    "山路(谷口)": {"nwd": "回龙观", "seu": "谷口"},
+    "谷口": {"nwd": "山路(谷口)", "ed": "石阶(谷口东)", "s": "八仙观"},
+    "八仙观": {"n": "谷口"},
+    "石阶(谷口东)": {"wu": "谷口", "se": "石阶(桃园2)"},
+    "石阶(桃园2)": {"nw": "石阶(谷口东)", "ne": "石阶(桃园3)"},
+    "石阶(桃园3)": {"sw": "石阶(桃园2)", "ed": "崎岖山路(1)"},
+    "崎岖山路(1)": {"wu": "石阶(桃园3)", "sd": "崎岖山路(2)"},
+    "崎岖山路(2)": {"nu": "崎岖山路(1)", "ed": "崎岖山路(3)"},
+    "崎岖山路(3)": {"wu": "崎岖山路(2)", "sd": "崎岖山路(4)"},
+    "崎岖山路(4)": {"nu": "崎岖山路(3)", "ed": "桃园小路(岔)"},
+    "桃园小路(岔)": {"wu": "崎岖山路(4)", "se": "桃园小路(中)", "n": "桃园小路(北)", "s": "桃园小路(南)"},
+    "桃园小路(北)": {"s": "桃园小路(岔)"},
+    "桃园小路(南)": {"n": "桃园小路(岔)"},
+    "桃园小路(中)": {"nw": "桃园小路(岔)", "e": "桃园小路(门)"},
+    "桃园小路(门)": {"w": "桃园小路(中)", "s": "桃园木门", "n": "桃园篱笆", "e": "桃园小路(东)"},
+    "桃园篱笆": {"s": "桃园小路(门)"},
+    "桃园小路(东)": {"w": "桃园小路(门)"},
+    "桃园木门": {"n": "桃园小路(门)"},
 }
 DISPLAY = {"食物客房": "客房", "睡觉客房": "客房",
-           "山路(西北)": "山路", "山路(展旗峰)": "山路", "山路(七星树)": "山路"}
+           "山路(西北)": "山路", "山路(展旗峰)": "山路", "山路(七星树)": "山路", "山路(谷口)": "山路"}
+for _k in GRAPH:
+    for _base in ("上十八盘", "石阶", "崎岖山路", "桃园小路"):
+        if _k.startswith(_base + "("):
+            DISPLAY[_k] = _base
 
 
 class World:
@@ -143,7 +183,7 @@ class ChantPlaceTests(unittest.TestCase):
 
     def test_to_shifang_from_every_safe_place(self):
         for place in wdq.Q.SAFE_CHANT_PLACES:
-            if place in ("龙虎殿", "小校场"):
+            if place in ("龙虎殿", "小校场", "桃园木门"):
                 continue
             start = "食物客房" if place == "客房" else place
             q = make_q(start)
@@ -195,6 +235,44 @@ class HeldBookAnsiTests(unittest.TestCase):
         held = q.held_books()
         self.assertEqual(held, [("庄子·内篇「上卷」", "zhuang zi")])
         self.assertTrue(any(name == "庄子·内篇「上卷」" for name, _ in held))
+
+
+class TaoyuanMumenTests(unittest.TestCase):
+    def test_taoyuan_mumen_is_safe_and_needs_xiashan(self):
+        self.assertIn("桃园木门", wdq.Q.SAFE_CHANT_PLACES)
+        self.assertNotIn("桃园木门", wdq.Q.UNREACHABLE_CHANT_PLACES)
+        self.assertIn("桃园木门", wdq.Q.XIASHAN_CHANT_PLACES)
+
+    def test_route_matches_live_walk(self):
+        steps = wdq.Q.SAFE_CHANT_PLACES["桃园木门"]
+        self.assertEqual(" ".join(d for d, _ in steps),
+                         "sd ed n sed s sed e nw nd e se ned ne ned seu seu ed se ne ed sd ed sd ed se e s")
+
+    def test_go_and_return(self):
+        q = make_q("紫霄殿")
+        asked = []
+        orig = q.permit_xiashan
+
+        def permit():
+            asked.append(True)
+            return orig()
+        q.permit_xiashan = permit
+        self.assertTrue(q.go_chant_place("桃园木门"))
+        self.assertEqual(q.bot.pos, "桃园木门")
+        self.assertTrue(asked, "桃园木门 route must ask the 下山 permit")
+        self.assertTrue(q.to_shifang())
+        self.assertEqual(q.bot.pos, "十方堂")
+
+    def test_return_from_every_room_on_route(self):
+        pos = "十方堂"
+        rooms = []
+        for d, _ in wdq.Q.SAFE_CHANT_PLACES["桃园木门"]:
+            pos = GRAPH[pos][d]
+            rooms.append(pos)
+        for start in rooms + ["桃园小路(北)", "桃园小路(南)", "桃园篱笆"]:
+            q = make_q(start)
+            self.assertTrue(q.to_shifang(), start)
+            self.assertEqual(q.bot.pos, "十方堂", start)
 
 
 if __name__ == "__main__":

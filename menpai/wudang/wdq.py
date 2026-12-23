@@ -258,9 +258,53 @@ class Q:
                 self.mv("n"); continue
             if r == "龙虎殿":
                 self.mv("nu"); continue
+            if r == "桃园木门":
+                self.mv("n"); continue
+            if r == "桃园篱笆":
+                self.mv("s"); continue
+            if r == "桃园小路":
+                ex = set(re.findall(r"[a-z]+", self.look()[1]))
+                if ex == {"east", "northwest"}:
+                    self.mv("nw")
+                elif "westup" in ex:
+                    self.mv("wu")
+                elif "west" in ex:
+                    self.mv("w")
+                elif ex == {"south"}:
+                    self.mv("s")  # north dead-end branch
+                elif ex == {"north"}:
+                    self.mv("n")  # south dead-end branch
+                else:
+                    log(f"unknown 桃园小路 exits: {sorted(ex)}")
+                    return False
+                continue
+            if r == "崎岖山路":
+                # back up toward the 石阶: alternate northup / westup (verified 2026-12-24)
+                ex = set(re.findall(r"[a-z]+", self.look()[1]))
+                if "northup" in ex:
+                    self.mv("nu")
+                elif "westup" in ex:
+                    self.mv("wu")
+                else:
+                    log(f"unknown 崎岖山路 exits: {sorted(ex)}")
+                    return False
+                continue
+            if r == "谷口":
+                self.mv("nwd"); continue
+            if r == "回龙观":
+                self.mv("swu"); continue
+            if r == "磨针井":
+                self.mv("swu"); continue
             if r == "石阶":
-                # could be the 石阶 by 龙虎殿, or one near 复真观
+                # could be the 石阶 by 龙虎殿, one near 复真观, or the 桃园 approach
                 ex = self.look()[1]
+                exs = set(re.findall(r"[a-z]+", ex))
+                if exs == {"eastdown", "southwest"}:
+                    self.mv("sw"); continue
+                if exs == {"northeast", "northwest"}:
+                    self.mv("nw"); continue
+                if exs == {"southwest", "northeastdown"}:
+                    self.mv("sw"); continue
                 if "westup" in ex:
                     self.mv("wu"); continue
                 if "northdown" in ex and "northeast" in ex:
@@ -316,7 +360,9 @@ class Q:
                 self.mv("nd"); continue
             if r == "山路":
                 ex = self.look()[1]
-                if "southup" in ex and "north" in ex:
+                if set(re.findall(r"[a-z]+", ex)) == {"northwestdown", "southeastup"}:
+                    self.mv("nwd")  # 谷口 -> 回龙观 山路 (verified 2026-12-24)
+                elif "southup" in ex and "north" in ex:
                     self.mv("n")
                 elif "southwestup" in ex and "northeastdown" in ex:
                     self.mv("ned")
@@ -785,7 +831,20 @@ class Q:
         "天柱峰下": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("n", "后门"), ("nw", "南天门"), ("sed", "山路"), ("se", "山路"),
                      ("swu", "乌鸦岭"), ("swd", "七星树"), ("s", "山路"), ("su", "朝天宫"), ("w", "一天门"),
                      ("s", "会仙桥"), ("su", "天柱峰下")],
+        # 桃园木门: south of 紫霄宫, down 十八盘 to 剑河桥, via 太子坡/磨针井/回龙观 to
+        # 谷口, then 石阶 -> 崎岖山路 -> 桃园小路.  Walked live 2026-12-24 04:17-04:20 and
+        # back 04:20-04:22 (room names + exits).  Needs the 下山 permit (sd from 十方堂).
+        # One 小喽罗 stood on a 崎岖山路 and did not attack while passing.
+        "桃园木门": [("sd", "龙虎殿"), ("ed", "石阶"), ("n", "上十八盘"), ("sed", "上十八盘"),
+                     ("s", "上十八盘"), ("sed", "上十八盘"), ("e", "剑河桥"), ("nw", "石阶"),
+                     ("nd", "石阶"), ("e", "石阶"), ("se", "太子坡"), ("ned", "磨针井"),
+                     ("ne", "石阶"), ("ned", "回龙观"), ("seu", "山路"), ("seu", "谷口"),
+                     ("ed", "石阶"), ("se", "石阶"), ("ne", "石阶"), ("ed", "崎岖山路"),
+                     ("sd", "崎岖山路"), ("ed", "崎岖山路"), ("sd", "崎岖山路"), ("ed", "桃园小路"),
+                     ("se", "桃园小路"), ("e", "桃园小路"), ("s", "桃园木门")],
     }
+    # Chanting places reached by leaving 十方堂 southdown, which needs the 下山 permit.
+    XIASHAN_CHANT_PLACES = {"龙虎殿", "桃园木门"}
     # Chanting places this character cannot reach or that are not safe; the
     # quest is still cancelled, but the log says why instead of "unmapped".
     UNREACHABLE_CHANT_PLACES = {
@@ -1261,7 +1320,7 @@ class Q:
         steps = self.SAFE_CHANT_PLACES.get(place)
         if steps is None:
             return False
-        if place == "龙虎殿":
+        if place in self.XIASHAN_CHANT_PLACES:
             if not self.permit_xiashan():
                 return False
         elif not self.to_shifang():
