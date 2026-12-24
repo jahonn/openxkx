@@ -40,6 +40,13 @@ class NegatedRemovalRuleTests(unittest.TestCase):
                             ("没除去蓝颜色的字", "blue")):
             self.assertEqual(fullme.parse_color_rule(hint(rule)), ("include", color), rule)
 
+    def test_bushi_red_is_exclude_red(self):
+        # 2026-12-24 11:03 live captcha: "本次fullme请输入不是红色的字。"
+        self.assertEqual(fullme.parse_color_rule(hint("不是红色的字")), ("exclude", "red"))
+        self.assertEqual(fullme.parse_color_rule(hint("不是蓝色的字")), ("exclude", "blue"))
+        body = fullme.build_request_body([JPG], mud_hint=hint("不是红色的字"))
+        self.assertIn("EXCEPT those drawn in RED", body["contents"][0]["parts"][0]["text"])
+
     def test_plain_removal_is_exclude(self):
         self.assertEqual(fullme.parse_color_rule(hint("去除蓝色的字")), ("exclude", "blue"))
         self.assertEqual(fullme.parse_color_rule(hint("去掉赤色的字")), ("exclude", "red"))

@@ -272,7 +272,7 @@ def fetch_captcha(page_url, frames=3, interval=0.4, getter=None, sleep=time.slee
 # ---------------------------------------------------------------- colour rules
 # Some fullme prompts add a colour rule, e.g. "本次fullme请输入只含晚霞颜色的字。"
 # Observed rules (2026-12-24): 只包括大红色 / 留下来蓝颜色 / 忽略纯黑色 / 仅有大海颜色 /
-# 不包括红色 / 只留下黑色 / 只含晚霞颜色 / 不包括深墨色.
+# 不包括红色 / 只留下黑色 / 只含晚霞颜色 / 不包括深墨色 / 没去除蓝色 / 不是红色.
 COLOR_WORDS = (
     ("晚霞", "red"), ("朝霞", "red"), ("大红", "red"), ("朱红", "red"), ("赤", "red"), ("红", "red"),
     ("大海", "blue"), ("海蓝", "blue"), ("天蓝", "blue"), ("蓝", "blue"),
@@ -282,7 +282,8 @@ COLOR_WORDS = (
 COLOR_CN = {"red": "红色", "blue": "蓝色", "black": "黑色/深墨色", "green": "绿色"}
 COLOR_EN = {"red": "RED", "blue": "BLUE", "black": "BLACK / dark ink", "green": "GREEN"}
 _RULE_RE = re.compile(r"请输入([^。\n]{1,20}?)的字")
-_EXCLUDE_WORDS = ("不包括", "忽略", "不含", "除去", "去除", "去掉", "排除", "不要", "除了", "避开", "避免", "略过", "跳过")
+_EXCLUDE_WORDS = ("不包括", "忽略", "不含", "除去", "去除", "去掉", "排除", "不要", "除了", "避开", "避免", "略过", "跳过",
+                  "不是", "并非", "不为")
 # Negated removal keeps the colour: "没去除蓝色" = blue was NOT removed = include blue.
 _NEG_REMOVE_RE = re.compile(r"(?:没有|没|未|不曾|不)(?:被)?(?:去除|除去|去掉|删除|删去|移除|清除)")
 _INCLUDE_WORDS = ("只含", "仅有", "只有", "只包括", "只留下", "留下来", "留下", "只留", "仅含", "仅包括", "仅留下", "包含")
