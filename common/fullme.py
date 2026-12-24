@@ -279,6 +279,7 @@ COLOR_WORDS = (
     ("深墨", "black"), ("纯黑", "black"), ("墨", "black"), ("黑", "black"),
     ("草绿", "green"), ("绿", "green"),
 )
+_EN_COLOR_RE = re.compile(r"(?<![a-z])(red|blue|black|green)(?![a-z])")
 COLOR_CN = {"red": "红色", "blue": "蓝色", "black": "黑色/深墨色", "green": "绿色"}
 COLOR_EN = {"red": "RED", "blue": "BLUE", "black": "BLACK / dark ink", "green": "GREEN"}
 _RULE_RE = re.compile(r"请输入([^。\n]{1,20}?)的字")
@@ -304,6 +305,10 @@ def parse_color_rule(mud_hint=None, page_hint=None):
                 if word in phrase:
                     color = c
                     break
+            if not color:
+                en = _EN_COLOR_RE.search(phrase.lower())
+                if en:
+                    color = en.group(1)
             if not color:
                 continue
             if _NEG_REMOVE_RE.search(phrase):

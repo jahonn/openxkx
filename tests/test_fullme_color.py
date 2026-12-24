@@ -68,6 +68,10 @@ class ColorRuleParseTests(unittest.TestCase):
             "只含晚霞颜色的字": ("include", "red"),
             "不包括深墨色的字": ("exclude", "black"),
             "避开蓝颜色的字": ("exclude", "blue"),
+            "排除black的字": ("exclude", "black"),
+            "只含red的字": ("include", "red"),
+            "不包括Blue的字": ("exclude", "blue"),
+            "没去除green的字": ("include", "green"),
         }
         for rule, expected in cases.items():
             self.assertEqual(fullme.parse_color_rule(hint(rule)), expected, rule)
