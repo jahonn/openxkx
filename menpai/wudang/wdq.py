@@ -255,14 +255,22 @@ class Q:
                 self.bot.ensure_online()
         return None, "", ""
 
+    BUSY_MOVE_RE = re.compile(r"压根快不起来|你现在正忙|正忙着|动弹不得|不能移动|喘不过气|身形未稳")
+
     def mv(self, d, expect=None, retries=2):
         """Move one step; optionally require arriving room name to contain expect."""
-        for t in range(retries + 1):
+        busy_waits = 0
+        t = 0
+        while t <= retries:
             out = self.send(d, wait=3.0)
             if "没有出路" in out or "没有掌门的同意" in out:
                 log(f"move {d} blocked: {clean(out).strip()[:60]}")
                 return False
             room, exits, tail = parse_room(out)
+            if not room and self.BUSY_MOVE_RE.search(out) and busy_waits < 6:
+                busy_waits += 1
+                time.sleep(1.5)
+                continue
             if not room:
                 room, exits, tail = self.look()
             if room:
@@ -270,6 +278,7 @@ class Q:
                 self.tail = tail
             if expect is None or (room and expect in room):
                 return True
+            t += 1
             time.sleep(0.8)
         log(f"move {d}: expected {expect}, at {self.room}")
         return False
@@ -915,7 +924,7 @@ class Q:
         # back 04:20-04:22 (room names + exits).  Needs the 下山 permit (sd from 十方堂).
         # One 小喽罗 stood on a 崎岖山路 and did not attack while passing.
         "桃园木门": [("sd", "龙虎殿"), ("ed", "石阶"), ("n", "上十八盘"), ("sed", "上十八盘"),
-                     ("s", "上十八盘"), ("sed", "上十八盘"), ("e", "剑河桥"), ("nw", "石阶"),
+                     ("n", "上十八盘"), ("sed", "上十八盘"), ("e", "剑河桥"), ("nw", "石阶"),
                      ("nd", "石阶"), ("e", "石阶"), ("se", "太子坡"), ("ned", "磨针井"),
                      ("ne", "石阶"), ("ned", "回龙观"), ("seu", "山路"), ("seu", "谷口"),
                      ("ed", "石阶"), ("se", "石阶"), ("ne", "石阶"), ("ed", "崎岖山路"),
@@ -928,7 +937,7 @@ class Q:
         # The ground floor showed only 制香道长 (plus an occasional player corpse)
         # in every look recorded in session.log.  Needs the 下山 permit.
         "复真观": [("sd", "龙虎殿"), ("ed", "石阶"), ("n", "上十八盘"), ("sed", "上十八盘"),
-                   ("s", "上十八盘"), ("sed", "上十八盘"), ("e", "剑河桥"), ("nw", "石阶"),
+                   ("n", "上十八盘"), ("sed", "上十八盘"), ("e", "剑河桥"), ("nw", "石阶"),
                    ("nd", "石阶"), ("e", "石阶"), ("se", "太子坡"), ("su", "狮子峰"),
                    ("sw", "石阶"), ("su", "九曲黄河墙"), ("ne", "复真观")],
     }
@@ -1412,6 +1421,17 @@ class Q:
         steps = self.SAFE_CHANT_PLACES.get(place)
         if steps is None:
             return False
+        if place == "复真观":
+            cur = self.where()
+            if cur == "复真观":
+                return True
+            if cur in ("复真观二层", "复真观三层", "复真观四层"):
+                for _ in range(4):
+                    if not self.mv("down"):
+                        break
+                    if self.where() == "复真观":
+                        return True
+                return False
         if place in self.XIASHAN_CHANT_PLACES:
             if not self.permit_xiashan():
                 return False

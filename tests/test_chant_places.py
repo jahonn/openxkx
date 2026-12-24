@@ -70,8 +70,8 @@ GRAPH = {
     # 桃园木门 route, walked live 2026-12-24 04:17-04:20, back 04:20-04:22.
     "上十八盘(顶)": {"s": "石阶", "sed": "上十八盘(c)", "enter": "岩洞"},
     "岩洞": {"out": "上十八盘(顶)"},
-    "上十八盘(c)": {"n": "上十八盘(顶)", "nwu": "上十八盘(顶)", "s": "上十八盘(b)"},
-    "上十八盘(b)": {"nwu": "上十八盘(c)", "sed": "上十八盘(a)"},
+    "上十八盘(c)": {"nwu": "上十八盘(顶)", "n": "上十八盘(b)"},
+    "上十八盘(b)": {"s": "上十八盘(c)", "sed": "上十八盘(a)"},
     "上十八盘(a)": {"e": "剑河桥", "nwu": "上十八盘(b)"},
     "剑河桥": {"w": "上十八盘(a)", "nw": "石阶(龙泉观)"},
     "石阶(龙泉观)": {"se": "剑河桥", "nd": "石阶(折南)", "w": "龙泉观"},
@@ -251,7 +251,7 @@ class TaoyuanMumenTests(unittest.TestCase):
     def test_route_matches_live_walk(self):
         steps = wdq.Q.SAFE_CHANT_PLACES["桃园木门"]
         self.assertEqual(" ".join(d for d, _ in steps),
-                         "sd ed n sed s sed e nw nd e se ned ne ned seu seu ed se ne ed sd ed sd ed se e s")
+                         "sd ed n sed n sed e nw nd e se ned ne ned seu seu ed se ne ed sd ed sd ed se e s")
 
     def test_go_and_return(self):
         q = make_q("紫霄殿")
@@ -289,10 +289,10 @@ class FuzhenguanTests(unittest.TestCase):
     def test_route_matches_live_walk(self):
         steps = wdq.Q.SAFE_CHANT_PLACES["复真观"]
         self.assertEqual(" ".join(d for d, _ in steps),
-                         "sd ed n sed s sed e nw nd e se su sw su ne")
+                         "sd ed n sed n sed e nw nd e se su sw su ne")
 
     def test_go_and_return_from_library(self):
-        # After borrowing the character stands in 复真观二层.
+        # After borrowing the character stands in 复真观二层: shortcut down to 复真观.
         q = make_q("复真观二层")
         asked = []
         orig = q.permit_xiashan
@@ -303,7 +303,23 @@ class FuzhenguanTests(unittest.TestCase):
         q.permit_xiashan = permit
         self.assertTrue(q.go_chant_place("复真观"))
         self.assertEqual(q.bot.pos, "复真观")
-        self.assertTrue(asked, "复真观 route must ask the 下山 permit")
+        self.assertFalse(asked, "from 复真观二层 should step down directly without hiking back")
+        self.assertTrue(q.to_shifang())
+        self.assertEqual(q.bot.pos, "十方堂")
+
+    def test_go_and_return_from_zixiao(self):
+        # Starting from temple (e.g. loose book already carried), must ask 下山 permit.
+        q = make_q("紫霄殿")
+        asked = []
+        orig = q.permit_xiashan
+
+        def permit():
+            asked.append(True)
+            return orig()
+        q.permit_xiashan = permit
+        self.assertTrue(q.go_chant_place("复真观"))
+        self.assertEqual(q.bot.pos, "复真观")
+        self.assertTrue(asked, "复真观 route from temple must ask the 下山 permit")
         self.assertTrue(q.to_shifang())
         self.assertEqual(q.bot.pos, "十方堂")
 
