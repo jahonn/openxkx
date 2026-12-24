@@ -18,6 +18,36 @@ from menpai.wudang import wudang_quests as wq
 from common import fullme
 
 DIR = os.environ.get("OPENXKX_DIR") or REPO_ROOT
+
+# ---------------------------------------------------------------- periodic fullme
+# The quest loop used to solve fullme only when 冲虚 refused a quest, so while
+# questing the character went an hour or more without fullme (07:43 -> 08:55 on
+# 2026-12-24, with 「活跃度已经偏低」 at 08:28 and 08:43). Reuse the trainer's
+# watcher (same state file fullme_train.state, same session.log scan, same
+# 15.5 min period and failure/cooldown backoff) at the safe point between quests,
+# just before asking 冲虚 for the next one.
+try:
+    from menpai.wudang import train_wudang as _tw
+except Exception:  # pragma: no cover - keep questing if the trainer cannot load
+    _tw = None
+
+
+def periodic_fullme(bot, solver=None):
+    """Between-quest hook: solve fullme when due or when a notice was seen.
+
+    Never raises. Returns True only if a fullme was solved.
+    """
+    if _tw is None:
+        return False
+    old_log = _tw.log
+    _tw.log = log  # trainer log goes to stdout only; route it into quest.log
+    try:
+        return bool(_tw.maybe_fullme(bot, solver=solver))
+    except Exception as e:
+        log(f"periodic fullme: check error {type(e).__name__}; questing continues")
+        return False
+    finally:
+        _tw.log = old_log
 RAW = os.path.join(DIR, "session.raw.log")
 QLOG = os.path.join(DIR, "quest.log")
 
@@ -1576,6 +1606,8 @@ class Q:
             if time.time() - getattr(self, "_last_supply", 0) > 90:
                 self._last_supply = time.time()
                 self.supply()
+            # Safe point: previous quest finished/cancelled, next not yet asked.
+            periodic_fullme(self.bot)
             out = self.ask_quest()
             c = clean(out)
             if not c.strip():

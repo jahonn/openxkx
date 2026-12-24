@@ -50,9 +50,11 @@ class QuestReplyDispatchTests(unittest.TestCase):
 
         with patch.object(wdq.time, "monotonic", side_effect=fake_time), \
              patch.object(wdq.time, "sleep"), \
+             patch.object(wdq, "periodic_fullme") as periodic, \
              patch.object(wdq, "log"):
             q.loop(minutes=1.0)
 
+        periodic.assert_called()  # between-quest safe point ran before asking
         q.handle_fullme_block.assert_called_once()
         q.do_zhenfa.assert_called_once()
         q.cancel.assert_not_called()
@@ -83,6 +85,7 @@ class QuestReplyDispatchTests(unittest.TestCase):
 
         with patch.object(wdq.time, "monotonic", side_effect=fake_time), \
              patch.object(wdq.time, "sleep"), \
+             patch.object(wdq, "periodic_fullme") as periodic, \
              patch.object(wdq, "log"):
             q.loop(minutes=1.0)
 
