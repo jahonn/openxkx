@@ -282,7 +282,9 @@ COLOR_WORDS = (
 COLOR_CN = {"red": "红色", "blue": "蓝色", "black": "黑色/深墨色", "green": "绿色"}
 COLOR_EN = {"red": "RED", "blue": "BLUE", "black": "BLACK / dark ink", "green": "GREEN"}
 _RULE_RE = re.compile(r"请输入([^。\n]{1,20}?)的字")
-_EXCLUDE_WORDS = ("不包括", "忽略", "不含", "除去", "去掉", "排除", "不要", "除了", "避开", "避免", "略过", "跳过")
+_EXCLUDE_WORDS = ("不包括", "忽略", "不含", "除去", "去除", "去掉", "排除", "不要", "除了", "避开", "避免", "略过", "跳过")
+# Negated removal keeps the colour: "没去除蓝色" = blue was NOT removed = include blue.
+_NEG_REMOVE_RE = re.compile(r"(?:没有|没|未|不曾|不)(?:被)?(?:去除|除去|去掉|删除|删去|移除|清除)")
 _INCLUDE_WORDS = ("只含", "仅有", "只有", "只包括", "只留下", "留下来", "留下", "只留", "仅含", "仅包括", "仅留下", "包含")
 
 
@@ -303,6 +305,8 @@ def parse_color_rule(mud_hint=None, page_hint=None):
                     break
             if not color:
                 continue
+            if _NEG_REMOVE_RE.search(phrase):
+                return "include", color
             if any(w in phrase for w in _EXCLUDE_WORDS):
                 return "exclude", color
             if any(w in phrase for w in _INCLUDE_WORDS):
@@ -813,16 +817,29 @@ def solve_fullme(bot, frames=3, max_submit=3, fetcher=None, recognizer=None, api
                 if g:
                     _note(bot, "saved failed captcha for review: captcha_debug/" + os.path.basename(g))
 
+        all_images = []  # frames downloaded on earlier attempts of this captcha
+
+        def use_cached(why):
+            """Re-download failed on a retry: reuse frames from earlier attempts instead of giving up."""
+            _note(bot, "%s; reusing %d frame(s) downloaded on earlier attempts" % (why, len(all_images)))
+            return list(all_images), last_page_hint
+
         for attempt in range(1, max_submit + 1):
             try:
                 got = fetcher(url, frames=frames)
             except Exception as e:
-                _note(bot, "captcha download failed: %s" % e)
-                return finish("fetch_error")
+                if all_images:
+                    got = use_cached("captcha re-download failed: %s" % e)
+                else:
+                    _note(bot, "captcha download failed: %s" % e)
+                    save_debug("fetch_error")
+                    return finish("fetch_error")
             if isinstance(got, tuple):
                 images, page_hint = got[0], (got[1] if len(got) > 1 else "")
             else:
                 images, page_hint = got, ""
+            if not images and all_images:
+                images, page_hint = use_cached("captcha re-download returned no images")
             if not images:
                 _note(bot, "captcha download returned no images")
                 save_debug("fetch_error")
