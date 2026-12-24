@@ -1069,6 +1069,16 @@ class Q:
                      ("ed", "石阶"), ("se", "石阶"), ("ne", "石阶"), ("ed", "崎岖山路"),
                      ("sd", "崎岖山路"), ("ed", "崎岖山路"), ("sd", "崎岖山路"), ("ed", "桃园小路"),
                      ("se", "桃园小路"), ("e", "桃园小路"), ("s", "桃园木门")],
+        # 桃园篱笆: same route as 桃园木门 up to the 桃园小路 junction, then north
+        # one step instead of south (observed on 2026-12-24 04:20 live walk and
+        # localmaps: 桃园篱笆 only connects south to 桃园小路).  Needs 下山 permit.
+        "桃园篱笆": [("sd", "龙虎殿"), ("ed", "石阶"), ("n", "上十八盘"), ("sed", "上十八盘"),
+                     ("n", "上十八盘"), ("sed", "上十八盘"), ("e", "剑河桥"), ("nw", "石阶"),
+                     ("nd", "石阶"), ("e", "石阶"), ("se", "太子坡"), ("ned", "磨针井"),
+                     ("ne", "石阶"), ("ned", "回龙观"), ("seu", "山路"), ("seu", "谷口"),
+                     ("ed", "石阶"), ("se", "石阶"), ("ne", "石阶"), ("ed", "崎岖山路"),
+                     ("sd", "崎岖山路"), ("ed", "崎岖山路"), ("sd", "崎岖山路"), ("ed", "桃园小路"),
+                     ("se", "桃园小路"), ("e", "桃园小路"), ("n", "桃园篱笆")],
         # 复真观 (ground floor, 制香道长): same 十八盘 descent as the library trip,
         # then 剑河桥 -> 石阶 -> 太子坡 -> 狮子峰 -> 石阶 -> 九曲黄河墙 -> 复真观.
         # Walked live 2026-12-24 04:46:45-04:47:11 on the way to return a book and
@@ -1081,7 +1091,7 @@ class Q:
                    ("sw", "石阶"), ("su", "九曲黄河墙"), ("ne", "复真观")],
     }
     # Chanting places reached by leaving 十方堂 southdown, which needs the 下山 permit.
-    XIASHAN_CHANT_PLACES = {"龙虎殿", "桃园木门", "复真观", "琼台", "大阳坡"}
+    XIASHAN_CHANT_PLACES = {"龙虎殿", "桃园木门", "桃园篱笆", "复真观", "琼台", "大阳坡"}
     # Chanting places this character cannot reach or that are not safe; the
     # quest is still cancelled, but the log says why instead of "unmapped".
     UNREACHABLE_CHANT_PLACES = {

@@ -300,6 +300,27 @@ class TaoyuanMumenTests(unittest.TestCase):
             self.assertTrue(q.to_shifang(), start)
             self.assertEqual(q.bot.pos, "十方堂", start)
 
+    def test_taoyuan_liba_is_safe_and_round_trip(self):
+        self.assertIn("桃园篱笆", wdq.Q.SAFE_CHANT_PLACES)
+        self.assertNotIn("桃园篱笆", wdq.Q.UNREACHABLE_CHANT_PLACES)
+        self.assertIn("桃园篱笆", wdq.Q.XIASHAN_CHANT_PLACES)
+        steps = wdq.Q.SAFE_CHANT_PLACES["桃园篱笆"]
+        self.assertEqual(" ".join(d for d, _ in steps),
+                         "sd ed n sed n sed e nw nd e se ned ne ned seu seu ed se ne ed sd ed sd ed se e n")
+        q = make_q("紫霄殿")
+        asked = []
+        orig = q.permit_xiashan
+
+        def permit():
+            asked.append(True)
+            return orig()
+        q.permit_xiashan = permit
+        self.assertTrue(q.go_chant_place("桃园篱笆"))
+        self.assertEqual(q.bot.pos, "桃园篱笆")
+        self.assertTrue(asked, "桃园篱笆 route must ask the 下山 permit")
+        self.assertTrue(q.to_shifang())
+        self.assertEqual(q.bot.pos, "十方堂")
+
 
 class FuzhenguanTests(unittest.TestCase):
     def test_fuzhenguan_is_safe_and_needs_xiashan(self):
