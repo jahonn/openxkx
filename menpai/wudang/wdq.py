@@ -376,6 +376,13 @@ class Q:
                 continue
             if r == "谷口":
                 self.mv("nwd"); continue
+            # 琼台 route (walked back 2026-12-24 14:04:32-14:04:44)
+            if r == "琼台":
+                self.mv("nd"); continue
+            if r == "大阳坡":
+                self.mv("ned"); continue
+            if r == "八仙观":
+                self.mv("n"); continue
             if r == "回龙观":
                 self.mv("swu"); continue
             if r == "磨针井":
@@ -445,8 +452,13 @@ class Q:
                 self.mv("nd"); continue
             if r == "山路":
                 ex = self.look()[1]
-                if set(re.findall(r"[a-z]+", ex)) == {"northwestdown", "southeastup"}:
+                sh = set(re.findall(r"[a-z]+", ex))
+                if sh == {"northwestdown", "southeastup"}:
                     self.mv("nwd")  # 谷口 -> 回龙观 山路 (verified 2026-12-24)
+                elif sh == {"northeast", "southup"}:
+                    self.mv("ne")  # 琼台北麓山路 -> 大阳坡 (verified 2026-12-24)
+                elif sh == {"southwestup", "north"}:
+                    self.mv("n")  # 八仙观南侧山路 -> 八仙观 (verified 2026-12-24)
                 elif "southup" in ex and "north" in ex:
                     self.mv("n")
                 elif "southwestup" in ex and "northeastdown" in ex:
@@ -926,6 +938,23 @@ class Q:
         "天柱峰下": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("n", "后门"), ("nw", "南天门"), ("sed", "山路"), ("se", "山路"),
                      ("swu", "乌鸦岭"), ("swd", "七星树"), ("s", "山路"), ("su", "朝天宫"), ("w", "一天门"),
                      ("s", "会仙桥"), ("su", "天柱峰下")],
+        # 琼台: 太子坡 -> 磨针井 -> 回龙观 -> 谷口 -> 八仙观 -> 山路 -> 大阳坡 ->
+        # 山路 -> 琼台.  Walked live 2026-12-24 14:02:34-14:04:21 from 十方堂 and
+        # back 14:04:32-14:05:33 (room names + exits).  Only 李道士 (八仙观),
+        # 武玄 (山路 south of 八仙观) and a player at 琼台; no hostile NPCs, no
+        # cliff climb.  Needs the 下山 permit.
+        "琼台": [("sd", "龙虎殿"), ("ed", "石阶"), ("n", "上十八盘"), ("sed", "上十八盘"),
+                 ("n", "上十八盘"), ("sed", "上十八盘"), ("e", "剑河桥"), ("nw", "石阶"),
+                 ("nd", "石阶"), ("e", "石阶"), ("se", "太子坡"), ("ned", "磨针井"),
+                 ("ne", "石阶"), ("ned", "回龙观"), ("seu", "山路"), ("seu", "谷口"),
+                 ("s", "八仙观"), ("s", "山路"), ("swu", "大阳坡"), ("sw", "山路"),
+                 ("su", "琼台")],
+        # 大阳坡: same route as 琼台 up to 大阳坡 (walked live 2026-12-24 14:04).
+        "大阳坡": [("sd", "龙虎殿"), ("ed", "石阶"), ("n", "上十八盘"), ("sed", "上十八盘"),
+                   ("n", "上十八盘"), ("sed", "上十八盘"), ("e", "剑河桥"), ("nw", "石阶"),
+                   ("nd", "石阶"), ("e", "石阶"), ("se", "太子坡"), ("ned", "磨针井"),
+                   ("ne", "石阶"), ("ned", "回龙观"), ("seu", "山路"), ("seu", "谷口"),
+                   ("s", "八仙观"), ("s", "山路"), ("swu", "大阳坡")],
         # 桃园木门: south of 紫霄宫, down 十八盘 to 剑河桥, via 太子坡/磨针井/回龙观 to
         # 谷口, then 石阶 -> 崎岖山路 -> 桃园小路.  Walked live 2026-12-24 04:17-04:20 and
         # back 04:20-04:22 (room names + exits).  Needs the 下山 permit (sd from 十方堂).
@@ -949,7 +978,7 @@ class Q:
                    ("sw", "石阶"), ("su", "九曲黄河墙"), ("ne", "复真观")],
     }
     # Chanting places reached by leaving 十方堂 southdown, which needs the 下山 permit.
-    XIASHAN_CHANT_PLACES = {"龙虎殿", "桃园木门", "复真观"}
+    XIASHAN_CHANT_PLACES = {"龙虎殿", "桃园木门", "复真观", "琼台", "大阳坡"}
     # Chanting places this character cannot reach or that are not safe; the
     # quest is still cancelled, but the log says why instead of "unmapped".
     UNREACHABLE_CHANT_PLACES = {
@@ -959,7 +988,6 @@ class Q:
         "后殿": "northwest of 五老峰 past 南天门/飞升岩; 土匪 attack on sight (华阳岩)",
         "两仪殿": "next to 后殿, same 土匪 area",
         "隐仙岩": "northwest past 华阳岩/山寨 in the hostile 土匪 area",
-        "大阳坡": "far eastern mountain trail past 九曲黄河墙/八仙观 (~16 rooms outside temple, unverified)",
         "二天门": "summit route above 天柱峰下 toward 金顶; cliff climbs need high dodge",
         "三天门": "summit route past 二天门/巨岩 toward 金顶; cliff climbs need high dodge",
         "太和宫": "summit route past 二天门/三天门 toward 金顶; cliff climbs need high dodge",
@@ -1512,8 +1540,10 @@ class Q:
         return False
 
     def do_songjing(self, text):
-        m = re.search(r"诵唱(\S+?)的(\S+?)\((\d+)\)", text)
-        dm = None if m else DAODE_QUEST_RE.search(text)
+        # 道德经 first: a split chapter is asked as '第三十八章(2)' (seen
+        # 2026-12-24 13:57), which would otherwise match the 庄子 form.
+        dm = DAODE_QUEST_RE.search(text)
+        m = None if dm else re.search(r"诵唱(\S+?)的(\S+?)\((\d+)\)", text)
         loc = re.search(r"要在(\S+?)熟读典籍", text)
         if not m and not dm:
             self.to_shifang()

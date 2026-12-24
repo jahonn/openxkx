@@ -169,6 +169,11 @@
      "to": "wd.shijie_huilong",
      "cmd": "swu",
      "cost": 1
+    },
+    {
+     "to": "wd.shanlu_gukou",
+     "cmd": "seu",
+     "cost": 1
     }
    ]
   },
@@ -211,6 +216,11 @@
     {
      "to": "wd.taizipo",
      "cmd": "swu",
+     "cost": 1
+    },
+    {
+     "to": "wd.shijie_huilong",
+     "cmd": "ne",
      "cost": 1
     }
    ]
@@ -1669,6 +1679,170 @@
     {
      "to": "wd.yudaiyan",
      "cmd": "n",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shanlu_gukou",
+   "name": "山路",
+   "area": "武当",
+   "exits": [
+    "seu",
+    "nwd"
+   ],
+   "desc_keywords": [
+    "谷口至回龙观之间的山路"
+   ],
+   "links": [
+    {
+     "to": "wd.huilongguan",
+     "cmd": "nwd",
+     "cost": 1
+    },
+    {
+     "to": "wd.gukou",
+     "cmd": "seu",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.gukou",
+   "name": "谷口",
+   "area": "武当",
+   "exits": [
+    "nwd",
+    "ed",
+    "s"
+   ],
+   "desc_keywords": [
+    "恰是进出群山的咽喉要道"
+   ],
+   "links": [
+    {
+     "to": "wd.shanlu_gukou",
+     "cmd": "nwd",
+     "cost": 1
+    },
+    {
+     "to": "wd.baxianguan",
+     "cmd": "s",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.baxianguan",
+   "name": "八仙观",
+   "area": "武当",
+   "exits": [
+    "n",
+    "s"
+   ],
+   "desc_keywords": [
+    "殿内供奉着八仙泥塑金身"
+   ],
+   "links": [
+    {
+     "to": "wd.gukou",
+     "cmd": "n",
+     "cost": 1
+    },
+    {
+     "to": "wd.shanlu_baxian",
+     "cmd": "s",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shanlu_baxian",
+   "name": "山路",
+   "area": "武当",
+   "exits": [
+    "swu",
+    "n"
+   ],
+   "desc_keywords": [
+    "山路转北，八仙观屋脊已可望见"
+   ],
+   "links": [
+    {
+     "to": "wd.baxianguan",
+     "cmd": "n",
+     "cost": 1
+    },
+    {
+     "to": "wd.dayangpo",
+     "cmd": "swu",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.dayangpo",
+   "name": "大阳坡",
+   "area": "武当",
+   "exits": [
+    "ned",
+    "sw"
+   ],
+   "desc_keywords": [
+    "此处山坡正当浩荡阳光所钟"
+   ],
+   "links": [
+    {
+     "to": "wd.shanlu_baxian",
+     "cmd": "ned",
+     "cost": 1
+    },
+    {
+     "to": "wd.shanlu_qiongtai",
+     "cmd": "sw",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.shanlu_qiongtai",
+   "name": "山路",
+   "area": "武当",
+   "exits": [
+    "ne",
+    "su"
+   ],
+   "desc_keywords": [
+    "琼台北麓山路沿坡而行"
+   ],
+   "links": [
+    {
+     "to": "wd.dayangpo",
+     "cmd": "ne",
+     "cost": 1
+    },
+    {
+     "to": "wd.qiongtai",
+     "cmd": "su",
+     "cost": 1
+    }
+   ]
+  },
+  {
+   "id": "wd.qiongtai",
+   "name": "琼台",
+   "area": "武当",
+   "exits": [
+    "sw",
+    "nd"
+   ],
+   "desc_keywords": [
+    "石台临空凭虚"
+   ],
+   "links": [
+    {
+     "to": "wd.shanlu_qiongtai",
+     "cmd": "nd",
      "cost": 1
     }
    ]

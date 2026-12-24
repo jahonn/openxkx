@@ -183,6 +183,21 @@ class DaodejingTests(unittest.TestCase):
         self.assertEqual(wdq.Q.cn_num(m.group(2)), 26)
         self.assertIsNone(re.search(r"诵唱(\S+?)的(\S+?)\((\d+)\)", text))
 
+    def test_split_chapter_quest_wording_is_daode(self):
+        # Seen 2026-12-24 13:57: '据说要诵唱道德经「上卷」的第三十八章(2)'.
+        text = ("冲虚道长说道：「今天全派弟子要在复真观熟读典籍，据说要诵唱道德经「上卷」的第三十八章(2)"
+                "。道教典籍可以从复真观找到或者找知客道长租借！」")
+        dm = wdq.DAODE_QUEST_RE.search(text)
+        self.assertIsNotNone(dm)
+        self.assertEqual(dm.group(1), "道德经「上卷」")
+        self.assertEqual(wdq.Q.cn_num(dm.group(2)), 38)
+        # the 庄子 form also matches this text, so 道德经 must be tried first
+        self.assertIsNotNone(re.search(r"诵唱(\S+?)的(\S+?)\((\d+)\)", text))
+        import inspect
+        src = inspect.getsource(wdq.Q.do_songjing)
+        self.assertLess(src.index("dm = DAODE_QUEST_RE.search(text)"),
+                        src.index('m = None if dm else re.search'))
+
     def test_zhuangzi_still_parsed(self):
         info = wdq.parse_page(ZA, 19)
         self.assertEqual(info["chapter"], "庄子·杂篇·让王")

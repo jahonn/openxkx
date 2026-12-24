@@ -108,9 +108,19 @@ GRAPH = {
     "桃园篱笆": {"s": "桃园小路(门)"},
     "桃园小路(东)": {"w": "桃园小路(门)"},
     "桃园木门": {"n": "桃园小路(门)"},
+    # 琼台 / 大阳坡 route, walked live 2026-12-24 14:02:34-14:04:21 and back 14:04:32-14:05:33.
+    "山路(谷口)": {"nwd": "回龙观", "seu": "谷口"},
+    "谷口": {"nwd": "山路(谷口)", "ed": "石阶(谷口东)", "s": "八仙观"},
+    "八仙观": {"n": "谷口", "s": "山路(八仙观)"},
+    "山路(八仙观)": {"n": "八仙观", "swu": "大阳坡"},
+    "大阳坡": {"ned": "山路(八仙观)", "sw": "山路(琼台)"},
+    "山路(琼台)": {"ne": "大阳坡", "su": "琼台"},
+    "琼台": {"nd": "山路(琼台)", "sw": "山间平台"},
+    "山间平台": {"ne": "琼台"},
 }
 DISPLAY = {"食物客房": "客房", "睡觉客房": "客房",
-           "山路(西北)": "山路", "山路(展旗峰)": "山路", "山路(七星树)": "山路", "山路(谷口)": "山路"}
+           "山路(西北)": "山路", "山路(展旗峰)": "山路", "山路(七星树)": "山路", "山路(谷口)": "山路",
+           "山路(八仙观)": "山路", "山路(琼台)": "山路"}
 for _k in GRAPH:
     for _base in ("上十八盘", "石阶", "崎岖山路", "桃园小路"):
         if _k.startswith(_base + "("):
@@ -172,7 +182,7 @@ class ChantPlaceTests(unittest.TestCase):
             self.assertNotIn(room, wdq.Q.UNREACHABLE_CHANT_PLACES)
 
     def test_unreachable_places_documented_and_not_safe(self):
-        for room in ("后殿", "竹林小院", "二天门", "三天门", "太和宫", "金殿", "隐仙岩", "大阳坡"):
+        for room in ("后殿", "竹林小院", "二天门", "三天门", "太和宫", "金殿", "隐仙岩"):
             self.assertIn(room, wdq.Q.UNREACHABLE_CHANT_PLACES)
             self.assertNotIn(room, wdq.Q.SAFE_CHANT_PLACES)
 
@@ -344,6 +354,61 @@ class FuzhenguanTests(unittest.TestCase):
             q = make_q(start)
             self.assertTrue(q.to_shifang(), start)
             self.assertEqual(q.bot.pos, "十方堂", start)
+
+
+class QiongtaiTests(unittest.TestCase):
+    PLACES = ("琼台", "大阳坡")
+
+    def test_places_are_safe_and_need_xiashan(self):
+        for place in self.PLACES:
+            self.assertIn(place, wdq.Q.SAFE_CHANT_PLACES)
+            self.assertNotIn(place, wdq.Q.UNREACHABLE_CHANT_PLACES)
+            self.assertIn(place, wdq.Q.XIASHAN_CHANT_PLACES)
+
+    def test_route_matches_live_walk(self):
+        self.assertEqual(" ".join(d for d, _ in wdq.Q.SAFE_CHANT_PLACES["琼台"]),
+                         "sd ed n sed n sed e nw nd e se ned ne ned seu seu s s swu sw su")
+        self.assertEqual(wdq.Q.SAFE_CHANT_PLACES["大阳坡"], wdq.Q.SAFE_CHANT_PLACES["琼台"][:-2])
+
+    def test_go_and_return(self):
+        for place in self.PLACES:
+            for start in ("十方堂", "紫霄殿", "复真观二层"):
+                q = make_q(start)
+                asked = []
+                orig = q.permit_xiashan
+
+                def permit():
+                    asked.append(True)
+                    return orig()
+                q.permit_xiashan = permit
+                self.assertTrue(q.go_chant_place(place), (place, start))
+                self.assertEqual(q.bot.pos, place)
+                self.assertTrue(asked, f"{place} route must ask the 下山 permit")
+                self.assertTrue(q.to_shifang(), place)
+                self.assertEqual(q.bot.pos, "十方堂", place)
+
+    def test_return_from_every_room_on_route(self):
+        pos = "十方堂"
+        rooms = []
+        for d, _ in wdq.Q.SAFE_CHANT_PLACES["琼台"]:
+            pos = GRAPH[pos][d]
+            rooms.append(pos)
+        for start in rooms:
+            q = make_q(start)
+            self.assertTrue(q.to_shifang(), start)
+            self.assertEqual(q.bot.pos, "十方堂", start)
+
+    def test_map_connects_places(self):
+        from common import gps
+        wm = gps.WorldMap()
+        wm.load_json(os.path.join(ROOT, "common", "maps", "wudang.json"))
+        for place, rid in (("琼台", "wd.qiongtai"), ("大阳坡", "wd.dayangpo")):
+            for start in ("wd.shifangtang", "wd.fuzhenguan2"):
+                path = wm.find_path(start, rid)
+                self.assertIsNotNone(path, (start, place))
+            self.assertEqual([c for c, _, _ in wm.find_path("wd.shifangtang", rid)],
+                             [d for d, _ in wdq.Q.SAFE_CHANT_PLACES[place]])
+            self.assertIsNotNone(wm.find_path(rid, "wd.shifangtang"), place)
 
 
 class HuayangyanTests(unittest.TestCase):
