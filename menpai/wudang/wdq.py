@@ -464,6 +464,8 @@ class Q:
                 self.mv("neu"); continue
             if r == "乌鸦岭":
                 self.mv("ned"); continue
+            if r == "飞升岩":
+                self.mv("seu"); continue
             if r == "南天门":
                 self.mv("se"); continue
             if r == "小校场":
@@ -913,6 +915,9 @@ class Q:
         # Outside the north gate, reached via 后门 -> 南天门 -> 山路 (no 下山 permit
         # needed). Verified 2026-12-23 13:58-14:05 from 十方堂 and from 藏经阁
         # (复真观二层): only 游人/乌鸦/知客道人/players, no hostile NPCs, no climb check.
+        # 飞升岩: 1 step northwestdown from 南天门 (seu back). Walked live 2026-12-23 12:29:55:
+        # no NPCs, two 山路 rooms away from 华阳岩 (土匪 area), no 下山 permit needed.
+        "飞升岩": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("n", "后门"), ("nw", "南天门"), ("nwd", "飞升岩")],
         "展旗峰": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("n", "后门"), ("nw", "南天门"), ("sed", "山路"), ("se", "山路"), ("wu", "展旗峰")],
         "一天门": [("n", "紫霄殿"), ("n", "后堂"), ("n", "前院"), ("n", "后院"), ("n", "后门"), ("nw", "南天门"), ("sed", "山路"), ("se", "山路"),
                    ("swu", "乌鸦岭"), ("swd", "七星树"), ("s", "山路"), ("su", "朝天宫"), ("w", "一天门")],

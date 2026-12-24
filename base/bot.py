@@ -160,13 +160,14 @@ class Bot:
             new = self.pull()
             if new:
                 buf += new
-                last = time.time()
+                if self._server_text(new):
+                    last = time.time()
                 if until and re.search(until, buf):
                     # small grace to catch trailing lines
                     time.sleep(0.3)
                     buf += self.pull()
                     return buf
-            elif buf and time.time() - last >= quiet:
+            elif self._server_text(buf) and time.time() - last >= quiet:
                 # Server replies can arrive in chunks separated by >quiet seconds on a
                 # slow link.  Every reply ends with the ">" prompt; if we have not seen it
                 # yet, keep waiting (bounded by maxwait) instead of returning a partial or
@@ -214,7 +215,32 @@ class Bot:
         after = text[i:]
         return not re.search(r"重新连线完毕|连线进入|上次连线|明显的出口", after)
 
+    @staticmethod
+    def _extract_late_reply(probe_out):
+        """Extract a delayed reply to the previous command if it arrived before
+        probe_alive()'s own `look` room output."""
+        lines = [l for l in (probe_out or "").splitlines()
+                 if not l.strip().startswith(">>> ") and not l.strip().startswith("=====")]
+        text = "\n".join(lines).strip()
+        if not text:
+            return ""
+        m = re.search(r"(?:^|\n)>[^\n]*", text)
+        if not m:
+            return ""
+        same_line_after = m.group(0).lstrip("\n>").strip()
+        after = text[m.end():].strip()
+        if not (same_line_after or after):
+            return ""
+        before = text[:m.start()].strip()
+        if not before:
+            return ""
+        # Never mistake `look`'s own room description (followed by stray chat) for a late reply.
+        if re.search(r"这里(?:明显的|唯一的)?(?:出口|方向)有|这里没有任何明显的出路", before):
+            return ""
+        return before + "\n>"
+
     def probe_alive(self):
+        self._last_probe_out = ""
         try:
             if not self.daemon_alive() or not self.connected():
                 return False
@@ -222,6 +248,7 @@ class Bot:
         except OSError:
             return False
         out = self.wait_output(4.0, quiet=0.6)
+        self._last_probe_out = out
         return bool(self._server_text(out))
 
     def send(self, cmd, wait=6.0, until=None, allow_speech=None, secret=False, quiet=None):
@@ -251,6 +278,10 @@ class Bot:
             if not self.probe_alive():
                 self.note("no reply to %r and probe failed; link dead" % cmd)
                 self.disconnected = True
+            else:
+                late = self._extract_late_reply(getattr(self, "_last_probe_out", ""))
+                if late:
+                    out = (out + "\n" + late) if out else late
         if "你说话太快" in out:
             time.sleep(2.0)
             self._raw_send(cmd, secret)

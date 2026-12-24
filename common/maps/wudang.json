@@ -818,7 +818,13 @@
    "desc_keywords": [
     "御风飞升"
    ],
-   "links": []
+   "links": [
+    {
+     "to": "wd.ntianmen",
+     "cmd": "seu",
+     "cost": 1
+    }
+   ]
   },
   {
    "id": "wd.wuyaling",
