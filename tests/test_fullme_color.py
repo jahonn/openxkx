@@ -81,6 +81,64 @@ class ColorRuleParseTests(unittest.TestCase):
         self.assertIsNone(fullme.parse_color_rule("请输入你看到的图片上的内容。如果感觉难以识别，可以刷新一下再看看。"))
         self.assertIsNone(fullme.parse_color_rule("本次fullme请输入中括号内的字。"))
 
+    def test_dec25_and_extended_rules(self):
+        cases = {
+            # 2026-12-25 observed failures & passing dark-colour rule
+            "包含有最常见字体颜色的字": ("include", "black"),
+            "不保留与青相近颜色的字": ("exclude", "blue"),
+            "没去掉炭黑色的字": ("include", "black"),
+            "留下最暗颜色的字": ("include", "black"),
+            # 2026-12-24 22:00 bug: 不包含 must be exclude, not include
+            "不包含深墨色的字": ("exclude", "black"),
+            "不包含乌黑色的字": ("exclude", "black"),
+            "不包含与橙色相近颜色的字": ("exclude", "red"),
+            # Extended exclude verbs
+            "不保留夜幕色的字": ("exclude", "black"),
+            "不取晴天颜色的字": ("exclude", "blue"),
+            "不留清澈湖水色的字": ("exclude", "blue"),
+            "不留鲜血色的字": ("exclude", "red"),
+            "不算深墨色的字": ("exclude", "black"),
+            "剔除深墨色的字": ("exclude", "black"),
+            "除掉墨黑色的字": ("exclude", "black"),
+            "没有天空色的字": ("exclude", "blue"),
+            "没有激情颜色的字": ("exclude", "red"),
+            "非暖色的字": ("exclude", "red"),
+            "避开暖色的字": ("exclude", "red"),
+            "避开绯红色的字": ("exclude", "red"),
+            "略过激情颜色的字": ("exclude", "red"),
+            # Extended include verbs & negated removals
+            "保留与白色相对颜色的字": ("include", "black"),
+            "保留兰色的字": ("include", "blue"),
+            "包含有夕阳颜色的字": ("include", "red"),
+            "包括有清澈湖水色的字": ("include", "blue"),
+            "包括有湛蓝色的字": ("include", "blue"),
+            "含有血色的字": ("include", "red"),
+            "找出暗夜色的字": ("include", "black"),
+            "挑出海水色的字": ("include", "blue"),
+            "选出晴天颜色的字": ("include", "blue"),
+            "有乌黑色的字": ("include", "black"),
+            "有天空色的字": ("include", "blue"),
+            "没除掉深墨色的字": ("include", "black"),
+            "没除掉碧蓝色的字": ("include", "blue"),
+            "没除掉鲜血色的字": ("include", "red"),
+            "没去除夕阳颜色的字": ("include", "red"),
+            "没去除暗夜色的字": ("include", "black"),
+            # Extended English aliases
+            "不保留cyan的字": ("exclude", "blue"),
+            "只含orange的字": ("include", "red"),
+            "排除crimson的字": ("exclude", "red"),
+        }
+        for rule, expected in cases.items():
+            self.assertEqual(fullme.parse_color_rule(hint(rule)), expected, rule)
+
+    def test_color_rule_text_guides_layout_and_noise(self):
+        inc = fullme.color_rule_text(("include", "black"))
+        exc = fullme.color_rule_text(("exclude", "blue"))
+        self.assertIn("2 characters", inc)
+        self.assertIn("4 characters", exc)
+        self.assertIn("grid lines", inc)
+        self.assertIn("pinyin", inc)
+
     def test_page_hint_fallback(self):
         self.assertEqual(fullme.parse_color_rule("", hint("只含晚霞颜色的字")), ("include", "red"))
 

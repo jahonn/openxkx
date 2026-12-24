@@ -271,23 +271,54 @@ def fetch_captcha(page_url, frames=3, interval=0.4, getter=None, sleep=time.slee
 
 # ---------------------------------------------------------------- colour rules
 # Some fullme prompts add a colour rule, e.g. "本次fullme请输入只含晚霞颜色的字。"
-# Observed rules (2026-12-24): 只包括大红色 / 留下来蓝颜色 / 忽略纯黑色 / 仅有大海颜色 /
-# 不包括红色 / 只留下黑色 / 只含晚霞颜色 / 不包括深墨色 / 没去除蓝色 / 不是红色.
+# PKUXKX colour-rule captchas use three main ink colours (red, blue, black) with
+# literary / descriptive aliases (e.g. 晚霞/夕阳/激情/暖色/橙 -> red;
+# 大海/天空/晴天/湖水/兰/青 -> blue; 深墨/炭黑/夜幕/暗夜/最暗/最常见字体颜色/与白色相对 -> black).
 COLOR_WORDS = (
-    ("晚霞", "red"), ("朝霞", "red"), ("大红", "red"), ("朱红", "red"), ("赤", "red"), ("红", "red"),
-    ("大海", "blue"), ("海蓝", "blue"), ("天蓝", "blue"), ("蓝", "blue"),
-    ("深墨", "black"), ("纯黑", "black"), ("墨", "black"), ("黑", "black"),
+    # Red (红色)
+    ("晚霞", "red"), ("朝霞", "red"), ("夕阳", "red"),
+    ("大红", "red"), ("朱红", "red"), ("鲜红", "red"), ("绯红", "red"), ("赤红", "red"),
+    ("鲜血", "red"), ("血色", "red"), ("血", "red"),
+    ("激情", "red"), ("暖色", "red"), ("橙色", "red"), ("橙", "red"),
+    ("火焰", "red"), ("赤", "red"), ("红", "red"),
+    # Blue (蓝色)
+    ("清澈湖水", "blue"), ("湖水", "blue"),
+    ("大海", "blue"), ("深海", "blue"), ("海水", "blue"), ("海洋", "blue"),
+    ("海蓝", "blue"), ("天蓝", "blue"), ("碧蓝", "blue"), ("湛蓝", "blue"), ("蔚蓝", "blue"),
+    ("天空", "blue"), ("晴天", "blue"),
+    ("冷色", "blue"), ("蓝", "blue"), ("兰色", "blue"), ("兰", "blue"), ("青", "blue"),
+    # Black (黑色)
+    ("最常见字体颜色", "black"), ("最常见字体", "black"), ("最常见颜色", "black"),
+    ("与白色相对", "black"), ("白色相对", "black"),
+    ("最暗", "black"), ("夜幕", "black"), ("暗夜", "black"), ("黑夜", "black"), ("午夜", "black"),
+    ("深墨", "black"), ("纯黑", "black"), ("炭黑", "black"), ("乌黑", "black"), ("墨黑", "black"), ("漆黑", "black"),
+    ("墨", "black"), ("黑", "black"),
+    # Green (绿色)
     ("草绿", "green"), ("绿", "green"),
 )
-_EN_COLOR_RE = re.compile(r"(?<![a-z])(red|blue|black|green)(?![a-z])")
+_EN_COLOR_RE = re.compile(r"(?<![a-z])(red|blue|black|green|cyan|orange|crimson)(?![a-z])")
+_EN_COLOR_MAP = {
+    "red": "red", "blue": "blue", "black": "black", "green": "green",
+    "cyan": "blue", "orange": "red", "crimson": "red",
+}
 COLOR_CN = {"red": "红色", "blue": "蓝色", "black": "黑色/深墨色", "green": "绿色"}
 COLOR_EN = {"red": "RED", "blue": "BLUE", "black": "BLACK / dark ink", "green": "GREEN"}
-_RULE_RE = re.compile(r"请输入([^。\n]{1,20}?)的字")
-_EXCLUDE_WORDS = ("不包括", "忽略", "不含", "除去", "去除", "去掉", "排除", "不要", "除了", "避开", "避免", "略过", "跳过",
-                  "不是", "并非", "不为")
-# Negated removal keeps the colour: "没去除蓝色" = blue was NOT removed = include blue.
-_NEG_REMOVE_RE = re.compile(r"(?:没有|没|未|不曾|不)(?:被)?(?:去除|除去|去掉|删除|删去|移除|清除)")
-_INCLUDE_WORDS = ("只含", "仅有", "只有", "只包括", "只留下", "留下来", "留下", "只留", "仅含", "仅包括", "仅留下", "包含")
+_RULE_RE = re.compile(r"请输入([^。\n]{1,25}?)的字")
+_EXCLUDE_WORDS = (
+    "不保留", "不包含", "不包括", "不取", "不留", "不算", "不含", "不要", "不是", "并非", "不为",
+    "忽略", "除去", "去除", "去掉", "除掉", "剔除", "排除", "除了", "避开", "避免", "略过", "跳过",
+    "没有", "非",
+)
+# Negated removal keeps the colour: "没去除蓝色" / "没去掉炭黑色" / "没除掉深墨色" = include.
+_NEG_REMOVE_RE = re.compile(
+    r"(?:没有|没|未|不曾|不)(?:被)?(?:去除|除去|去掉|除掉|剔除|删除|删去|移除|清除|排除|忽略|略过|跳过|避开|避免)"
+)
+_INCLUDE_WORDS = (
+    "只含", "仅有", "只有", "只包括", "只包含", "只留下", "只留", "只选", "只要",
+    "仅含", "仅包括", "仅包含", "仅留下", "仅留",
+    "保留", "留下来", "留下", "包含有", "包括有", "包含", "包括", "含有",
+    "找出", "挑出", "选出", "选择", "选取", "挑选", "取出", "有",
+)
 
 
 def parse_color_rule(mud_hint=None, page_hint=None):
@@ -308,7 +339,7 @@ def parse_color_rule(mud_hint=None, page_hint=None):
             if not color:
                 en = _EN_COLOR_RE.search(phrase.lower())
                 if en:
-                    color = en.group(1)
+                    color = _EN_COLOR_MAP[en.group(1)]
             if not color:
                 continue
             if _NEG_REMOVE_RE.search(phrase):
@@ -400,16 +431,32 @@ def color_rule_text(rule):
         rule_cn = "输入不包括%s的字：答案包含除%s以外所有颜色的汉字，%s的汉字不要。" % (cn, cn, cn)
         rule_en = ("The answer contains ALL Chinese characters EXCEPT those drawn in %s ink, in left-to-right order. "
                    "%s characters must NOT be included." % (COLOR_EN[color], COLOR_EN[color]))
+    expected_hint = (
+        "Typical layout: characters are grouped in 2-character pairs by colour (usually 2 red + 2 blue + 2 black = 6 total), "
+        "so an INCLUDE rule usually yields 2 characters (verify from the images)."
+        if mode == "include" else
+        "Typical layout: characters are grouped in 2-character pairs by colour (usually 2 red + 2 blue + 2 black = 6 total), "
+        "so an EXCLUDE rule usually yields 4 characters (verify from the images)."
+    )
     return ("\n\n=== COLOUR RULE FOR THIS CAPTCHA / 本次颜色规则 ===\n"
             + rule_cn + "\n" + rule_en + "\n"
+            + expected_hint + "\n"
             "After the original frames, extra colour-filtered views of the same frames are attached "
             "(each preceded by a label). Use them to decide which characters have which ink colour, "
             "and use the original frames to read the shapes.\n"
-            "Small coloured doodles (circles, triangles, scribbles), pinyin letters and latin letters are noise, not characters. "
-            "Characters may be rotated. Include EVERY target character, even one partly cut off at the left or right edge "
-            "of the image or partly overlapped by another character. Do not drop a target character and do not add distractors.\n"
-            "颜色过滤图已附在原图之后。小的彩色涂鸦、拼音和拉丁字母是干扰。目标字可能被旋转、被遮挡或在图片边缘被截断，"
-            "也要包含进去。不要漏掉目标字，也不要加入其他颜色的干扰字。")
+            "Important reading tips:\n"
+            "- Repeated characters are common and valid (e.g. 一一, 软软, 炯炯). Do not assume adjacent characters must differ.\n"
+            "- Each 2-character colour group is usually a real Chinese word, phrase or proper noun — verify look-alike radicals carefully across all frames.\n"
+            "- Thin horizontal/vertical grid lines are always drawn in black: ignore grid lines (do not merge a grid line with '一' to read '二').\n"
+            "- Random doodles, symbols (e.g. §, @, ®, envelopes, stars, circles) and stray Latin letters (e.g. R, P, Q, Z, Ö) CHANGE completely "
+            "in every frame, whereas the real Chinese characters stay in the SAME horizontal slots across all frames (even when their font changes). "
+            "Compare all frames to separate persistent Chinese characters from transient noise, and use the light-grey highlight views to see which slots belong to other colours.\n"
+            "- If a small pinyin label (e.g. yī, ruǎn, lóu) appears directly above a character in the same ink colour, do NOT output the pinyin, "
+            "but use it as a pronunciation clue to confirm that character.\n"
+            "- Include EVERY target character, even one partly rotated, overlapped, or cut off at an edge. Do not drop a target character and do not add distractors.\n"
+            "颜色过滤图已附在原图之后。通常每种颜色为一组（多为 2 个字，保留规则多为 2 字、排除规则多为 4 字，以图为准），"
+            "允许叠字（如 一一、软软）。黑色网格线和每帧变化的随机字母/符号涂鸦都是干扰；真正的汉字在所有帧中位置和字形含义固定，"
+            "请跨帧对比并结合浅灰高亮图区分字位。字正上方的同色拼音不要输出，但可用来辅助确认该汉字。")
 
 
 # ---------------------------------------------------------------- gemini
