@@ -148,6 +148,26 @@ class FindTests(unittest.TestCase):
         self.assertEqual(q.dropped, [])
         self.assertLess(len(q.reads), 10)
 
+    def test_chapter_alias_yangshengzhu_typo_in_toc(self):
+        # PKUXKX 'l zhuang zi' for 庄子·内篇「上卷」 prints '养身主' while quest asks '养生主'.
+        class TypoTocQ(FakeQ):
+            def book_chapters(self):
+                return ["逍遥游", "齐物论", "养身主"]
+
+        q = TypoTocQ([NEI_BOOK()])
+        info = q.find_section("庄子·内篇·养生主", 11, "庄子·内篇「上卷」")
+        self.assertIsNotNone(info)
+        self.assertEqual(info["page"], 20 + 48 + 11)
+        self.assertEqual(info["section"], 11)
+
+    def test_chapter_alias_yangshengzhu_typo_in_page_header(self):
+        typo_book = FakeBook("庄子·内篇「上卷」", [("逍遥游", 20), ("齐物论", 48), ("养身主", 27)])
+        q = FakeQ([typo_book])
+        info = q.find_section("庄子·内篇·养生主", 11, "庄子·内篇「上卷」")
+        self.assertIsNotNone(info)
+        self.assertEqual(info["page"], 20 + 48 + 11)
+        self.assertEqual(info["section"], 11)
+
 
 if __name__ == "__main__":
     unittest.main()

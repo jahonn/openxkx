@@ -164,6 +164,18 @@ def parse_page(text, n=None, cn_num=None):
             "page": page, "total": total, "text": ptext}
 
 
+# Known PKUXKX typos between book cover TOC / headers and quest wording
+# (seen 2026-12-24 23:19: 'l zhuang zi' lists '养身主' while quest asks '养生主').
+CHAPTER_ALIASES = {
+    "养身主": "养生主",
+}
+
+
+def canon_chapter(name):
+    short = name.split("·")[-1].strip()
+    return CHAPTER_ALIASES.get(short, short)
+
+
 def estimate_page(info, chapters, short, section):
     """Guess the page holding '<short>(<section>)' from a page already read.
 
@@ -172,7 +184,7 @@ def estimate_page(info, chapters, short, section):
         target_page = page + (section - info.section).
     Returns None when the guess cannot be made (different chapter).
     """
-    if info["chapter"].split("·")[-1] != short:
+    if canon_chapter(info["chapter"]) != canon_chapter(short):
         return None
     est = info["page"] + (section - info["section"])
     if info.get("total"):
@@ -1489,7 +1501,7 @@ class Q:
         m = re.search(r"包含[^的]*的([^。]+)。", clean(out))
         if not m:
             return []
-        return [x.strip() for x in re.split(r"[、，,]", m.group(1)) if x.strip()]
+        return [canon_chapter(x) for x in re.split(r"[、，,]", m.group(1)) if x.strip()]
 
     def find_section(self, chapter, section, book=None):
         """Locate the page whose header is '<chapter>(<section>)'.
@@ -1510,8 +1522,8 @@ class Q:
         if book and first.get("book") and first["book"] != book:
             log(f"songjing: opened {first['book']} instead of {book}")
             return None
-        chapters = self.book_chapters()
-        short = chapter.split("·")[-1]
+        chapters = [canon_chapter(c) for c in self.book_chapters()]
+        short = canon_chapter(chapter)
         if chapters and short not in chapters:
             log(f"songjing: {short} not in this book ({first.get('book')}: {chapters})")
             return None
@@ -1526,7 +1538,7 @@ class Q:
             return cache[p]
 
         def hit(info):
-            return bool(info) and info["chapter"].split("·")[-1] == short and info["section"] == section
+            return bool(info) and canon_chapter(info["chapter"]) == short and info["section"] == section
 
         def done(info):
             log(f"songjing: found {short}({section}) at page {info['page']} after {len(probes)} reads {probes} in {time.time()-t0:.1f}s")
@@ -1536,7 +1548,7 @@ class Q:
             return done(first)
 
         def key(info):
-            ch = info["chapter"].split("·")[-1]
+            ch = canon_chapter(info["chapter"])
             if chapters and ch in chapters:
                 return (chapters.index(ch), info["section"])
             if ch == short:
