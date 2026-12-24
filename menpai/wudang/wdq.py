@@ -1085,9 +1085,19 @@ class Q:
     # Chanting places this character cannot reach or that are not safe; the
     # quest is still cancelled, but the log says why instead of "unmapped".
     UNREACHABLE_CHANT_PLACES = {
-        "竹林小院": "behind 北侧门; 小道童 blocks west (师祖正在静修), needs high skill or 张三丰 disciple",
-        "小园": "east of 竹林小院, same block at 北侧门",
-        "小屋": "north of 竹林小院, same block at 北侧门",
+        # Bamboo area west of 北侧门.  The only way in is 北侧门 -> west -> 竹林小路
+        # (localmaps 2026-12-24 04:13 and the room sources show no other entrance;
+        # 竹林小院 links west to 竹林小路, north to 小屋, east to 小园).
+        # Going west from 北侧门 is refused with 「小道童拦住你说道：师祖正在静修，
+        # 没什么事就不要去打扰。」 (2026-12-23 12:24:19 and 19:06:05, again
+        # 2026-12-24 15:59 during a between-quest probe; 小道童 and 张翠山 both
+        # stood there each time).  Per d/wudang/beicemen.c the guard lets a
+        # player west only if they are a 张三丰 disciple, or are 武当派 with
+        # 道德 (shen) >= 100000 and 门忠 (score) >= 1000, or if 张翠山 is absent.
+        # 沈青岚: 师承 谷虚道长, 道德 2500, 门忠 105 (2026-12-24 15:59).
+        "竹林小院": "behind 北侧门 (via 竹林小路, only entrance); west blocked: 小道童「师祖正在静修，没什么事就不要去打扰。」 (2026-12-23 12:24, 19:06; 2026-12-24 15:59); pass needs 张三丰 disciple, or 道德>=100000 and 门忠>=1000 (ours: 谷虚 disciple, 道德 2500, 门忠 105)",
+        "小园": "east of 竹林小院; only entrance is 北侧门 west, same block: 小道童「师祖正在静修」(2026-12-24 15:59); needs 张三丰 disciple, or 道德>=100000 and 门忠>=1000",
+        "小屋": "north of 竹林小院; only entrance is 北侧门 west, same block: 小道童「师祖正在静修」(2026-12-24 15:59); needs 张三丰 disciple, or 道德>=100000 and 门忠>=1000",
         "后殿": "northwest of 五老峰 past 南天门/飞升岩; 土匪 attack on sight (华阳岩)",
         "两仪殿": "next to 后殿, same 土匪 area",
         "隐仙岩": "northwest past 华阳岩/山寨 in the hostile 土匪 area",
