@@ -478,17 +478,106 @@ class Q:
             if r == "南天门":
                 self.mv("se"); continue
             if r == "小校场":
-                ex = self.look()[1]
-                cand = [d for d in ["e", "w", "ne", "nw", "se", "sw", "n", "s"] if d in re.findall(r"[a-z]+", ex)]
-                for d in cand or ["e", "w", "n", "s"]:
-                    self.mv(d)
-                    if self.where() == "十方堂":
-                        return True
+                if self.leave_xiaochang():
+                    return True
                 continue
             log(f"to_shifang: don't know route from {r}")
             if not self.bot.ensure_online():
                 return False
         return self.where() == "十方堂"
+
+    # 小校场 is a 2x2 square of rooms that all share the name 小校场; the exits
+    # tell the corner apart.  Verified from session.log walks (2026-12-24):
+    #   {e,n,s}      --e--> 十方堂            (west side, entered by `w`)
+    #   {e,n,ne}     --ne-> 十方堂, --n--> {e,n,s}
+    #   {n,w,nw}     --w--> {e,n,ne}
+    XIAOCH_EXIT = {
+        frozenset({"east", "north", "south"}): "e",
+        frozenset({"east", "north", "northeast"}): "ne",
+        frozenset({"north", "west", "northwest"}): "w",
+    }
+    LONG_DIR = {"north": "n", "south": "s", "east": "e", "west": "w", "northeast": "ne",
+                "northwest": "nw", "southeast": "se", "southwest": "sw"}
+
+    def leave_xiaochang(self):
+        """Walk from any 小校场 corner back to 十方堂 without wandering.
+
+        Never walks around while a drill is still running ("你正在演习阵法"): that
+        used to move us onto a wrong spot and break the 五行阵 (2026-12-24 15:01).
+        """
+        for _ in range(8):
+            room, ex, tail = self.look()
+            if room == "十方堂":
+                return True
+            if room and room != "小校场":
+                return False
+            words = frozenset(re.findall(r"[a-z]+", ex or ""))
+            d = self.XIAOCH_EXIT.get(words)
+            if d is None:
+                # Unknown corner: head for any exit that is not a dead end, prefer diagonals
+                shorts = [self.LONG_DIR[w] for w in words if w in self.LONG_DIR]
+                d = next((x for x in ["ne", "e", "w", "nw", "se", "sw", "n", "s"] if x in shorts), None)
+                log(f"xiaochang: unknown exits {sorted(words)}; trying {d}")
+                if d is None:
+                    return False
+            out = self.send(d, wait=3.0)
+            if "正在演习阵法" in out:
+                log("xiaochang: drill still running; waiting for it to end before leaving")
+                if not self.wait_drill_end():
+                    return False
+                continue
+            r2, _, _ = parse_room(out)
+            if not r2:
+                r2 = self.look()[0]
+            if r2 == "十方堂":
+                self.room = r2
+                return True
+        log("xiaochang: could not find the way back to 十方堂")
+        return self.where() == "十方堂"
+
+    def wait_drill_end(self, maxwait=120):
+        """Listen (without moving) until the 五行阵 drill ends or fails."""
+        end = time.time() + maxwait
+        buf = ""
+        last = time.time()
+        while time.time() < end:
+            chunk = self.bot.pull()
+            if chunk:
+                buf += chunk
+                if wq.ZHENFA_DONE_RE.search(chunk) or wq.ZHENFA_FAIL_RE.search(chunk):
+                    if wq.ZHENFA_INJURY_RE.search(chunk):
+                        self.bot.zhenfa_injured = True
+                    log("xiaochang: drill ended: " + " ".join(clean(chunk).split())[:120])
+                    return True
+                if clean(chunk).strip():
+                    last = time.time()
+            elif time.time() - last > 30:
+                return True
+            time.sleep(0.2)
+        return True
+
+    def heal_if_injured(self):
+        """After a 阵法 collision (or any injury) recover with `yun heal`."""
+        hp = self.bot.hp()
+        raw = ""
+        try:
+            raw = self.send("hp", wait=3.0, until="【状态】")
+        except Exception:
+            raw = ""
+        injured = bool(getattr(self.bot, "zhenfa_injured", False)) or ("受伤" in raw) or \
+            (hp.get("气血上限") and hp.get("气血") and hp["气血"] < hp["气血上限"] * 0.9)
+        if not injured:
+            return False
+        for _ in range(3):
+            out = self.send("yun heal", wait=6.0, quiet=1.5)
+            log("heal: " + " ".join(clean(out).split())[:120])
+            if "完全恢复" in out or "伤势已" in out:
+                break
+            if "没有" in out and "疗伤" in out:
+                break
+            time.sleep(3)
+        self.bot.zhenfa_injured = False
+        return True
 
     def to_zixiao(self):
         if not self.to_shifang():
@@ -702,6 +791,20 @@ class Q:
         if "奖励" in out or "完成了阵法" in out:
             self.stats["zhenfa"] += 1
             return True
+        status = getattr(self.bot, "zhenfa_status", None)
+        injured = bool(getattr(self.bot, "zhenfa_injured", False))
+        if status == "FAIL" or injured:
+            log(f"zhenfa: drill failed (status={status}, injured={injured}); healing if needed, then clearing quest")
+            self.heal_if_injured()
+            if self.where() != "十方堂":
+                self.to_shifang()
+            # If the quest is already gone 冲虚 just answers 「你没有领任何新手任务。」
+            out = self.cancel("zhenfa failed" + (" (collision/injury)" if injured else ""))
+            if "没有领任何" in (out or ""):
+                self.stats["cancel"] -= 1
+                log("zhenfa: quest already gone; continuing with next quest")
+            return False
+        self.heal_if_injured()
         self.cancel("zhenfa failed")
         return False
 

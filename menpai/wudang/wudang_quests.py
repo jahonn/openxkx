@@ -47,6 +47,36 @@ XIAOCHANG_DIRS = [
     ("se", "nw"),
 ]
 
+# Drill ended badly.  Seen 2026-12-24 15:01:40:
+#   你和清悟撞到了一起，两个人都受伤了，出去疗疗伤再回来演习阵法吧。
+#   你站错了方位，整个五行阵全都乱套了，大家只好都停下来！
+# None of these matched the old failure words (演练失败/阵法大乱/走错).
+ZHENFA_FAIL_RE = re.compile(
+    r"演练失败|阵法大乱|走错|站错了方位|全都乱套|撞到了一起|出去疗疗伤|只好都停下来"
+)
+ZHENFA_INJURY_RE = re.compile(r"撞到了一起|受伤|疗疗伤")
+ZHENFA_DONE_RE = re.compile(r"演练到此结束|演练完毕|阵法演练完成")
+
+
+def _wait_zhenfa_end(bot, handle_chunk, maxwait=90, quiet=30):
+    """Keep reading drill output until DONE/FAIL, `quiet` s of silence, or maxwait."""
+    end = time.time() + maxwait
+    last = time.time()
+    while time.time() < end:
+        chunk = bot.pull()
+        if chunk:
+            st = handle_chunk(chunk)
+            if st:
+                return st
+            if any(l.strip() and not l.strip().startswith(">>> ") for l in chunk.splitlines()):
+                last = time.time()
+        elif time.time() - last > quiet:
+            print("[ZHENFA] drill silent; treating as ended", flush=True)
+            return None
+        time.sleep(0.15)
+    print("[ZHENFA] gave up waiting for drill end", flush=True)
+    return None
+
 
 def do_zhenfa(bot, turn_in=True):
     """Assume standing at 十方堂. Enter a free 小校场, complete 阵法, return to 十方堂."""
@@ -71,6 +101,11 @@ def do_zhenfa(bot, turn_in=True):
     my_pos = None
     last_move_t = 0.0
     last_activity = time.time()
+    try:
+        bot.zhenfa_injured = False
+        bot.zhenfa_status = None
+    except Exception:
+        pass
 
     def handle_chunk(text):
         nonlocal rule, my_pos, last_move_t, last_activity
@@ -84,8 +119,13 @@ def do_zhenfa(bot, turn_in=True):
             if "演练到此结束" in line or "演练完毕" in line or "阵法演练完成" in line:
                 print(f"[ZHENFA] DONE: {line}", flush=True)
                 return "DONE"
-            if "演练失败" in line or "阵法大乱" in line or "走错" in line:
+            if ZHENFA_FAIL_RE.search(line):
                 print(f"[ZHENFA] FAIL: {line}", flush=True)
+                if ZHENFA_INJURY_RE.search(text):
+                    try:
+                        bot.zhenfa_injured = True
+                    except Exception:
+                        pass
                 return "FAIL"
 
             # Rule updates from instructor announcements ONLY
@@ -134,8 +174,27 @@ def do_zhenfa(bot, turn_in=True):
                 break
             time.sleep(0.15)
 
+    # If the drill neither finished nor failed within the limits, it may still be
+    # running: leaving is refused ("你正在演习阵法") and stray direction moves inside
+    # 小校场 can put us on a wrong spot.  Keep listening instead of walking off.
+    if status is None:
+        status = _wait_zhenfa_end(bot, handle_chunk)
+    try:
+        bot.zhenfa_status = status
+    except Exception:
+        pass
+
     # Return to 十方堂
-    bot.send(entered_back, wait=3.0, quiet=0.8)
+    back_out = bot.send(entered_back, wait=3.0, quiet=0.8)
+    if "正在演习阵法" in back_out:
+        print("[ZHENFA] still drilling after wait; listening for the end", flush=True)
+        status2 = _wait_zhenfa_end(bot, handle_chunk, maxwait=90)
+        status = status or status2
+        try:
+            bot.zhenfa_status = status
+        except Exception:
+            pass
+        bot.send(entered_back, wait=3.0, quiet=0.8)
     if status == "DONE" and turn_in:
         time.sleep(1.0)
         res = bot.send("ask chongxu about success", wait=4.0, quiet=1.0)
