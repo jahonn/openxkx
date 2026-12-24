@@ -323,7 +323,7 @@ def check_supply(bot, force_food=False):
     if food < 120 or force_food:
         # First try eating any carried food in inventory
         full_local = False
-        for item in ["baicai", "shanyao", "zhou"]:
+        for item in ["shanhu baicai", "baicai", "shanyao", "zhou"]:
             for _ in range(4):
                 out = bot.send(f"eat {item}", wait=2.0, quiet=0.4)
                 if "太饱" in out or "再也吃不下" in out:
@@ -385,7 +385,7 @@ def wait_dazuo_done(bot, timeout=40.0):
     return buf
 
 
-def do_dazuo(bot, target_neili=100, max_rounds=300):
+def do_dazuo(bot, target_neili=100, max_rounds=20000):
     log(f"=== DAZUO START (target max_neili={target_neili}) ===")
     if not ensure_at_zixiao(bot):
         return False
@@ -443,19 +443,21 @@ def do_dazuo(bot, target_neili=100, max_rounds=300):
         if "气血不足" in out:
             safe_sleep(bot)
             continue
-        if "内力增加了" in out or "内力上限增加了" in out:
+        # Progress is judged from hpbrief, not from the round text: a dazuo that
+        # only builds current 内力 (towards 2*max) prints no "内力增加了", and the
+        # old text check stopped after 8 such rounds (2026-12-24 19:04, stuck at 199).
+        st_after = bot.hpbrief() or {}
+        nl_after = st_after.get("neili", nl)
+        max_after = st_after.get("max_neili", max_nl)
+        if max_after > max_nl or nl_after > nl or "内力增加了" in out or "内力上限增加了" in out:
             no_gain = 0
             if r % 5 == 0:
-                log(f"round {r}: max_neili ~ {max_nl+1} (amt={amt}, qi={qi})")
+                log(f"round {r}: max_neili {max_after}, neili {nl_after} (amt={amt}, qi={qi})")
         else:
             no_gain += 1
-            if no_gain >= 8:
-                st2 = bot.hpbrief()
-                if st2 and st2.get("max_neili", max_nl) > max_nl:
-                    no_gain = 0
-                else:
-                    log(f"No neili gain for 8 rounds (max_neili={st2.get('max_neili') if st2 else max_nl}), stopping dazuo.")
-                    return True
+            if no_gain >= 30:
+                log(f"No neili gain for {no_gain} rounds (max_neili={max_after}, neili={nl_after}), stopping dazuo.")
+                return True
     return True
 
 
