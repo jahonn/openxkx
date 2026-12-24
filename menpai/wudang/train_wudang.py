@@ -370,6 +370,19 @@ def check_supply(bot, force_food=False):
             ensure_at_zixiao(bot)
 
 
+def compute_dazuo_amt(qi, max_neili, neili):
+    """Return a safe dazuo amount that satisfies PKUXKX's qi >= amt * 11 // 10 check.
+
+    Observed on mud.pkuxkx.net: at qi=364, amt=331 succeeds (331*11//10=364)
+    while amt=334/338/349 fail with '你现在的气太少了，无法产生内息运行全身经脉。'.
+    """
+    need = max(10, 2 * max_neili - neili + 5)
+    safe_cap = min(qi - 15, (qi * 10) // 11 - 1)
+    if safe_cap < 10:
+        return 0
+    return min(safe_cap, need)
+
+
 def wait_dazuo_done(bot, timeout=40.0):
     end = time.time() + timeout
     buf = ""
@@ -377,7 +390,7 @@ def wait_dazuo_done(bot, timeout=40.0):
         chunk = bot.pull()
         if chunk:
             buf += chunk
-            if re.search(r"站了起来|内力上限增加了|瓶颈|无法打坐|气血不足|内力修为似乎已经|你现在正忙|你不能在这里打坐|没法打坐|你现在精不够", buf):
+            if re.search(r"站了起来|内力上限增加了|瓶颈|无法打坐|气血不足|你现在的气太少了|无法产生内息|内力修为似乎已经|你现在正忙|你不能在这里打坐|没法打坐|你现在精不够", buf):
                 time.sleep(0.5)
                 buf += bot.pull()
                 return buf
@@ -424,8 +437,7 @@ def do_dazuo(bot, target_neili=100, max_rounds=20000):
                 safe_sleep(bot)
                 continue
 
-        need = max(10, 2 * max_nl - nl + 5)
-        amt = min(max(10, qi - 15), need)
+        amt = compute_dazuo_amt(qi, max_nl, nl)
         if amt < 10:
             safe_sleep(bot)
             continue
