@@ -167,6 +167,38 @@ def parse_room(text):
     return found if found else (None, "", text)
 
 
+HOSTILE_NPC_RE = re.compile(r"土匪|强盗|蒙面人|山贼")
+EXITS_LINE_RE = re.compile(r"这里(?:明显的|唯一的)?(?:出口|方向)有[^。]*。|这里没有任何明显的出路。")
+
+
+def has_hostile_npc(look_text):
+    """Return True if a hostile NPC appears in the room's occupant list.
+
+    Only inspects lines after the exits line (and ignores channel lines
+    starting with '【') so room flavor prose like 茶室's "免受土匪的骚乱"
+    is never misclassified as a hostile NPC.
+    """
+    text = clean(look_text or "")
+    m = EXITS_LINE_RE.search(text)
+    if m:
+        body = text[m.end():]
+        for line in body.splitlines():
+            s = line.strip()
+            if not s or s.startswith("【"):
+                continue
+            if HOSTILE_NPC_RE.search(s):
+                return True
+        return False
+    # Fallback when exits line is missing: require an entity ID in parens.
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("【"):
+            continue
+        if "(" in s and ")" in s and HOSTILE_NPC_RE.search(s):
+            return True
+    return False
+
+
 class Q:
     def __init__(self):
         self.bot = Bot(min_gap=0.8, quiet=0.5)
@@ -882,7 +914,9 @@ class Q:
         "两仪殿": "next to 后殿, same 土匪 area",
         "隐仙岩": "northwest past 华阳岩/山寨 in the hostile 土匪 area",
         "大阳坡": "far eastern mountain trail past 九曲黄河墙/八仙观 (~16 rooms outside temple, unverified)",
+        "二天门": "summit route above 天柱峰下 toward 金顶; cliff climbs need high dodge",
         "三天门": "summit route past 二天门/巨岩 toward 金顶; cliff climbs need high dodge",
+        "太和宫": "summit route past 二天门/三天门 toward 金顶; cliff climbs need high dodge",
         "金殿": "summit hall atop 金顶 past 二天门/三天门/太和宫; cliff climbs need high dodge",
         "华阳岩": "northwest past 南天门/飞升岩 in the 土匪 area; 土匪 attacked on sight 2026-12-23 12:30",
     }
@@ -1507,7 +1541,7 @@ class Q:
             return self.songjing_abort(f"songjing: route to {place} failed (at {self.room})")
         # Avoid chanting (busy, cannot flee) if a hostile NPC is present.
         r, ex, tail = self.look()
-        if re.search(r"土匪|强盗|蒙面人|山贼", tail or ""):
+        if has_hostile_npc(tail):
             return self.songjing_abort(f"songjing: hostile NPC at {place}")
         if dm:
             info = self.daode_first_part(info)

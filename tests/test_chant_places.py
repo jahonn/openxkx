@@ -171,7 +171,7 @@ class ChantPlaceTests(unittest.TestCase):
             self.assertNotIn(room, wdq.Q.UNREACHABLE_CHANT_PLACES)
 
     def test_unreachable_places_documented_and_not_safe(self):
-        for room in ("后殿", "竹林小院", "三天门", "金殿", "隐仙岩", "大阳坡"):
+        for room in ("后殿", "竹林小院", "二天门", "三天门", "太和宫", "金殿", "隐仙岩", "大阳坡"):
             self.assertIn(room, wdq.Q.UNREACHABLE_CHANT_PLACES)
             self.assertNotIn(room, wdq.Q.SAFE_CHANT_PLACES)
 
@@ -324,6 +324,36 @@ class HuayangyanTests(unittest.TestCase):
         self.assertIn("华阳岩", wdq.Q.UNREACHABLE_CHANT_PLACES)
         self.assertNotIn("华阳岩", wdq.Q.SAFE_CHANT_PLACES)
         self.assertIn("土匪", wdq.Q.UNREACHABLE_CHANT_PLACES["华阳岩"])
+
+
+
+
+class HostileNpcDetectionTests(unittest.TestCase):
+    CHASHI_LOOK = (
+        "茶室 - \n"
+        "    满屋的果香和茶香，沁人心脾。山西面的茶农们因感激武当弟子保护他们免受土匪的\n"
+        "骚乱和官府的苛捐杂税，每年开春采茶季节，总要送来上好的茶叶。\n\n"
+        "    这里唯一的出口有 north。\n\n"
+        "    二碟水蜜桃(Tao)\n"
+        "    香茶(Tea)\n"
+        "    武当派第五代弟子「伺茶道童」小翠(Xiao cui)\n"
+    )
+
+    def test_chashi_room_prose_not_flagged_hostile(self):
+        self.assertFalse(wdq.has_hostile_npc(self.CHASHI_LOOK))
+
+    def test_chat_line_mentioning_bandit_not_flagged_hostile(self):
+        text = self.CHASHI_LOOK + "【闲聊】路人甲(Luren): 山下土匪好多\n"
+        self.assertFalse(wdq.has_hostile_npc(text))
+
+    def test_real_hostile_npc_in_occupants_is_flagged(self):
+        text = (
+            "华阳岩 - \n"
+            "    山崖险峻。\n"
+            "    这里明显的出口有 southdown 和 northwest。\n\n"
+            "    凶悍的土匪(Tu fei)\n"
+        )
+        self.assertTrue(wdq.has_hostile_npc(text))
 
 
 if __name__ == "__main__":
