@@ -1818,8 +1818,15 @@ class Q:
                 log("quest: 诵经")
                 self.do_songjing(c)
             elif qtype == "xiake":
-                log("quest: 侠客 (combat) -> cancel: " + " ".join(c.split())[:120])
-                self.cancel("xiake skipped")
+                # 侠客 (fighter) is only assigned from exp 50000 (chongxu.c explimit).
+                # It needs combat: maze 土匪 attack on sight and block the exit, and the
+                # 土匪头 in 竹楼 must be killed for the 银镯子 (help newbie-wudang:
+                # bring full newbie gear and full skills; strong 土匪头 use perform).
+                # Skipped until a safe combat routine exists. Cancelling counts as a
+                # failure, which raises this quest's weight by 10% each time, and the
+                # next quest is only offered ~120-160 s after the assignment.
+                log("quest: 侠客 (combat: maze 土匪 + 土匪头) -> cancel: " + " ".join(c.split())[:120])
+                self.cancel("xiake skipped: combat quest not safe for this character")
             else:
                 log("unknown quest reply: " + " ".join(c.split())[:200])
                 time.sleep(5)
