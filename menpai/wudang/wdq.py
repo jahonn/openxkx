@@ -238,10 +238,7 @@ class Q:
 
     # ---------- basics ----------
     def send(self, cmd, wait=3.0, quiet=0.5, until=None):
-        out = self.bot.send(cmd, wait=wait, quiet=quiet, until=until)
-        if "没有fullme" in out or "机器人吧" in out:
-            self.fullme_block = True
-        return out
+        return self.bot.send(cmd, wait=wait, quiet=quiet, until=until)
 
     def look(self):
         for _ in range(3):
@@ -615,6 +612,11 @@ class Q:
                 m_other = re.search(r"\n[^\n]*?(?<!你)向冲虚道长打听", out)
                 if m_other:
                     out = out[:m_other.start()]
+            else:
+                # Without our own ask marker, drop any other player's conversation with 冲虚道长
+                m_other = re.search(r"(?:^|\n)[^\n]*?(?<!你)向冲虚道长打听", out)
+                if m_other:
+                    out = out[:m_other.start()]
             return out
         return out
 
@@ -964,7 +966,7 @@ class Q:
         "金殿": "summit hall atop 金顶 past 二天门/三天门/太和宫; cliff climbs need high dodge",
         "华阳岩": "northwest past 南天门/飞升岩 in the 土匪 area; 土匪 attacked on sight 2026-12-23 12:30",
     }
-    BOOK_RE = re.compile(r"([^\s│()]+?)\((Zhuang zi|Jing|Dao de jing|Daojing)\)", re.I)
+    BOOK_RE = re.compile(r"([^\s│()]+?)\((Zhuang zi|Jing|Dao de jing|Daojing|Yinfu jing|Qingjing jing|Huangting jing)\)", re.I)
 
     @staticmethod
     def cn_num(s):

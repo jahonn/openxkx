@@ -242,6 +242,16 @@ class HeldBookAnsiTests(unittest.TestCase):
         self.assertEqual(held, [("庄子·内篇「上卷」", "zhuang zi")])
         self.assertTrue(any(name == "庄子·内篇「上卷」" for name, _ in held))
 
+    def test_yinfu_jing_is_recognized_by_held_books(self):
+        inv = ("┌──┐\n│你共携带十五件器物│\n├─[其  它]─┤\n"
+               "│阴符经(Yinfu jing)       青色道袍(Pao)            麻鞋(Ma xie)│\n"
+               "└────北大侠客行────┘\n")
+        q = make_q("复真观二层")
+        q.inventory = lambda: inv
+        held = q.held_books()
+        self.assertEqual(held, [("阴符经", "yinfu jing")])
+        self.assertTrue(any(name == "阴符经" for name, _ in held))
+
 
 class TaoyuanMumenTests(unittest.TestCase):
     def test_taoyuan_mumen_is_safe_and_needs_xiashan(self):

@@ -94,5 +94,35 @@ class QuestReplyDispatchTests(unittest.TestCase):
         q.cancel.assert_not_called()
 
 
+    def test_send_ignores_other_player_fullme_chatter(self):
+        q = object.__new__(wdq.Q)
+        q.fullme_block = False
+        q.bot = MagicMock()
+        q.bot.send.return_value = (
+            "十方堂 - ★\n"
+            "> 徐师傅向冲虚道长打听有关『quest』的消息。\n"
+            "冲虚道长说道：「你已经很长时间没有fullme了，我看你是机器人吧！」\n"
+        )
+        q.send("look")
+        self.assertFalse(q.fullme_block)
+
+    def test_ask_quest_strips_other_player_fullme_block_before_and_after(self):
+        q = object.__new__(wdq.Q)
+        q.fullme_block = False
+        q.bot = MagicMock()
+        q.bot.send.return_value = (
+            "徐师傅向冲虚道长打听有关『quest』的消息。\n"
+            "冲虚道长说道：「你已经很长时间没有fullme了，我看你是机器人吧！」\n"
+            "你向冲虚道长打听有关『quest』的消息。\n"
+            "冲虚道长说道：「武当三侠最近迷上了炼丹，需要一个道童帮他看守丹炉。」\n"
+            "澜沧向冲虚道长打听有关『quest』的消息。\n"
+            "冲虚道长说道：「你已经很长时间没有fullme了，我看你是机器人吧！」\n"
+        )
+        out = q.ask_quest()
+        self.assertNotIn("fullme", out)
+        self.assertNotIn("机器人", out)
+        self.assertEqual(wdq.classify_quest_reply(out), "liandan")
+
+
 if __name__ == "__main__":
     unittest.main()
