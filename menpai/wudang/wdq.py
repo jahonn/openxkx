@@ -245,7 +245,8 @@ class Q:
     def __init__(self):
         self.bot = Bot(min_gap=0.8, quiet=0.5)
         self.room = None
-        self.stats = {"zhenfa": 0, "caiqi": 0, "liandan": 0, "songjing": 0, "cancel": 0}
+        self.stats = {"zhenfa": 0, "caiqi": 0, "liandan": 0, "songjing": 0, "xiake": 0, "cancel": 0}
+        self._identity = None
         self.fullme_block = False
 
     # ---------- basics ----------
@@ -1783,6 +1784,526 @@ class Q:
         self.cancel("songjing not completed")
         return False
 
+
+    # ---------- 侠客 (fighter) ----------
+    # Verified on live PKUXKX (2026-12-24):
+    #   十方堂 -> 龙虎殿 -> 上十八盘 -> 剑河桥 -> 太子坡 -> 遇真宫 -> 草店 -> 土路
+    #   -> 蒿口 -> 隐仙岩 -> 山路(山寨口) <-> 华阳岩 -> 山路(村口) -> 村口 -> 小路 -> 草屋(崔老汉)
+    #   山路(山寨口) --e--> 山寨 --s--> 竹楼 (土匪头)
+    TAIZIPO_TO_YUZHENGONG = [
+        ("ned", "磨针井"), ("ne", "石阶"), ("ned", "回龙观"),
+        ("nw", "好汉坡"), ("nd", "石阶"), ("ne", "元和观"),
+        ("ne", "进山门"), ("ned", "石阶"), ("e", "遇真宫"),
+    ]
+    YUZHENGONG_TO_JIANHEQIAO = [
+        ("w", "石阶"), ("swu", "进山门"), ("sw", "元和观"),
+        ("sw", "石阶"), ("su", "好汉坡"), ("se", "回龙观"),
+        ("swu", "石阶"), ("sw", "磨针井"), ("swu", "太子坡"),
+        ("nw", "石阶"), ("w", "石阶"), ("su", "石阶"),
+        ("su", None), ("se", "剑河桥"),
+    ]
+    YUZHENGONG_TO_SHANLU = [
+        ("ne", "草店"), ("w", "土路"), ("w", "蒿口"),
+        ("swu", "隐仙岩"), ("seu", "山路"),
+    ]
+    SHANLU_TO_YUZHENGONG = [
+        ("nwd", "隐仙岩"), ("ned", "蒿口"), ("e", "土路"),
+        ("e", "草店"), ("sw", "遇真宫"),
+    ]
+    SHANLU_TO_CAOWU = [
+        ("su", "华阳岩"), ("sw", "山路"), ("e", "村口"),
+        ("e", "小路"), ("e", "草屋"),
+    ]
+    CAOWU_TO_SHANLU = [
+        ("w", "小路"), ("w", "村口"), ("w", "山路"),
+        ("ne", "华阳岩"), ("nd", "山路"),
+    ]
+    XIAKE_MIN_MAX_NEILI = 150
+    XIAKE_MIN_MAX_QI = 200
+    COMBAT_BLOCK_RE = re.compile(r"逃跑失败|拦住你|把路一挡|正在战斗|战斗中|忙着呢")
+
+    def _char_identity(self):
+        """Return (chinese_name, lowercase_id) parsed from 'score', cached."""
+        if self._identity:
+            return self._identity
+        out = clean(self.send("score", wait=4.0, quiet=0.8))
+        # Example: │ 武当派道童 测试道童(Testuser) √
+        m = re.search(r"([^\s│└┌├()]+)\(([A-Za-z][A-Za-z0-9_]*)\)", out)
+        if m:
+            self._identity = (m.group(1), m.group(2).lower())
+            return self._identity
+        return ("", "")
+
+    @staticmethod
+    def _parse_my_tufeitou(look_tail, name, uid):
+        """Return our own tufeitou target id from 竹楼 look text, ignoring other players'."""
+        if not look_tail:
+            return None
+        if uid:
+            m = re.search(rf"\(({re.escape(uid)}'s tufeitou)\)", look_tail, re.I)
+            if m:
+                return m.group(1).lower()
+        if name:
+            m = re.search(rf"{re.escape(name)}的土匪头\(([^)]+)\)", look_tail)
+            if m:
+                return m.group(1).lower()
+        return None
+
+    def maze_walk_to_taizipo(self):
+        """From 龙虎殿 walk down 上十八盘 to 太子坡 using exit signatures."""
+        dirs = {"north": "n", "south": "s", "east": "e", "west": "w", "northeast": "ne",
+                "northwest": "nw", "southeast": "se", "southwest": "sw", "northup": "nu",
+                "northdown": "nd", "southup": "su", "southdown": "sd", "eastup": "eu",
+                "eastdown": "ed", "westup": "wu", "westdown": "wd", "northeastup": "neu",
+                "northeastdown": "ned", "northwestup": "nwu", "northwestdown": "nwd",
+                "southeastup": "seu", "southeastdown": "sed", "southwestup": "swu",
+                "southwestdown": "swd", "up": "up", "down": "down", "enter": "enter"}
+        for _ in range(40):
+            room, ex, tail = self.look()
+            if room == "太子坡":
+                return True
+            es = set(dirs[x] for x in re.findall(r"[a-z]+", ex) if x in dirs)
+            if room == "龙虎殿":
+                d = "ed"
+            elif room == "石阶":
+                if es == {"wu", "swu", "n"} or ("wu" in es and "n" in es):
+                    d = "n"
+                elif "nd" in es and "se" in es:
+                    d = "nd"
+                elif "su" in es and "e" in es and "se" not in es:
+                    d = "e"
+                elif "se" in es and "w" in es:
+                    d = "se"
+                elif "su" in es and "ne" in es:
+                    d = "su"
+                else:
+                    log(f"taizipo maze: unknown 石阶 exits {es}")
+                    return False
+            elif room == "上十八盘":
+                if "enter" in es:
+                    d = "sed"
+                elif es == {"n", "nwu"}:
+                    d = "n"
+                elif es == {"s", "sed"} or ("sed" in es and "s" in es):
+                    d = "sed"
+                elif "e" in es and "nwu" in es:
+                    d = "e"
+                else:
+                    log(f"taizipo maze: unknown 上十八盘 exits {es}")
+                    return False
+            elif room == "剑河桥":
+                d = "nw"
+            elif room == "狮子峰":
+                d = "sw"
+            elif room == "九曲黄河墙":
+                d = "ne"
+            elif room == "复真观":
+                d = "nd"
+            else:
+                log(f"taizipo maze: unexpected room {room} exits {es}")
+                return False
+            self.mv(d)
+        return False
+
+    def go_yuzhengong(self):
+        """Walk from 十方堂 down the mountain to 遇真宫."""
+        if self.where() != "十方堂":
+            if not self.to_shifang():
+                return False
+        if not self.mv("sd", "龙虎殿"):
+            if not self.permit_xiashan():
+                return False
+            if not self.mv("sd", "龙虎殿"):
+                return False
+        if not self.maze_walk_to_taizipo():
+            return False
+        return self._walk_checked(self.TAIZIPO_TO_YUZHENGONG)
+
+    def go_shifang_from_yuzhengong(self):
+        """Walk from 遇真宫 back up the mountain to 十方堂."""
+        if not self._walk_checked(self.YUZHENGONG_TO_JIANHEQIAO):
+            return False
+        self.mv("w")
+        for _ in range(40):
+            r, ex, tail = self.look()
+            if r == "石阶" and "westup" in ex:
+                break
+            es = set(re.findall(r"[a-z]+", ex))
+            if r == "岩洞":
+                d = "out"
+            elif r == "剑河桥":
+                d = "w"
+            elif r == "上十八盘":
+                if "east" in es and "northwestup" in es:
+                    d = "nwu"
+                elif "southeastdown" in es and "south" in es and "enter" not in es:
+                    d = "s"
+                elif "enter" in es:
+                    d = "s"
+                elif "north" in es and "northwestup" in es:
+                    d = "nwu"
+                else:
+                    log(f"xiake return: unknown 上十八盘 exits {es}")
+                    return False
+            else:
+                log(f"xiake return: unexpected room {r} in 上十八盘")
+                return False
+            self.mv(d)
+        return self._walk_checked([("wu", "龙虎殿"), ("nu", "十方堂")])
+
+    def _mv_hostile_safe(self, direction, expect, max_attempts=6):
+        """Move one step through rooms where weak road 土匪 may ambush or block."""
+        for attempt in range(max_attempts):
+            out = self.send(direction, wait=3.0)
+            if "没有出路" in out or "没有掌门的同意" in out:
+                room, _, _ = self.look()
+                if expect is None or (room and expect in room):
+                    return True
+                log(f"hostile_mv {direction}: blocked ({clean(out).strip()[:60]}) at {room}")
+                return False
+            room, _, tail = parse_room(out)
+            if room:
+                self.room = room
+                self.tail = tail
+                if expect is None or expect in room:
+                    return True
+            if self.COMBAT_BLOCK_RE.search(out):
+                if "拦住你" in out or "把路一挡" in out:
+                    # Road bandit (cunkou / tufeicun) blocks leaving while fighting;
+                    # fight it briefly while keeping qi safe.
+                    log(f"hostile_mv {direction}: road bandit blocking, clearing")
+                    for _ in range(8):
+                        st = self.bot.hpbrief()
+                        mq = st.get("max_qi", 0)
+                        if mq and st.get("qi", mq) < mq * 0.45:
+                            self.send("halt", wait=1.5)
+                            break
+                        if mq and st.get("qi", mq) < st.get("eff_qi", mq) * 0.80 and st.get("neili", 0) >= 30:
+                            self.send("yun recover", wait=2.0, quiet=0.4)
+                        else:
+                            chunk = self.bot.wait_output(2.5, quiet=0.5)
+                            if "死了" in chunk or "昏倒" in chunk:
+                                break
+                        # Re-check whether we can move now
+                        _, _, t2 = self.look()
+                        if not has_hostile_npc(t2):
+                            break
+                else:
+                    self.send("halt", wait=1.5)
+                    time.sleep(0.8)
+                continue
+            if self.BUSY_MOVE_RE.search(out):
+                time.sleep(1.5)
+                continue
+            room, _, _ = self.look()
+            if expect is None or (room and expect in room):
+                return True
+            time.sleep(0.8)
+        log(f"hostile_mv {direction}: failed to reach {expect} (at {self.room})")
+        return False
+
+    def _walk_hostile_safe(self, steps):
+        for d, expect in steps:
+            if not self._mv_hostile_safe(d, expect):
+                return False
+        return True
+
+    def _recover_for_combat(self, min_qi_pct=0.90, min_neili_pct=0.75, max_rounds=16):
+        """Heal wounds, restore qi/jing, and dazuo back up in a safe room."""
+        for _ in range(max_rounds):
+            st = self.bot.hpbrief()
+            if not st:
+                self.bot.ensure_online()
+                continue
+            mq = st.get("max_qi", 0)
+            eq = st.get("eff_qi", mq)
+            qi = st.get("qi", mq)
+            mj = st.get("max_jing", 0)
+            ej = st.get("eff_jing", mj)
+            jing = st.get("jing", mj)
+            mnl = st.get("max_neili", 0)
+            nl = st.get("neili", 0)
+            if mq <= 0:
+                continue
+            if eq < mq * 0.90 and nl >= 50:
+                out = self.send("yun heal", wait=8.0, quiet=1.5)
+                if "战斗中" in out:
+                    return False
+                continue
+            if qi < eq * min_qi_pct and nl >= 30:
+                self.send("yun recover", wait=2.5, quiet=0.5)
+                continue
+            if ej > 0 and jing < ej * 0.85 and nl >= 30:
+                self.send("yun regenerate", wait=2.5, quiet=0.5)
+                continue
+            if mnl > 0 and nl < mnl * min_neili_pct:
+                amt = min(qi - 25, max(10, mnl - nl + 30), 150)
+                if amt >= 10:
+                    out = self.send(
+                        f"dazuo {amt}",
+                        wait=25.0,
+                        quiet=1.0,
+                        until=r"运功完毕|站了起来|你的气不足|战斗中|正在战斗",
+                    )
+                    if "战斗中" in out or "正在战斗" in out:
+                        return False
+                    self.send("yun recover", wait=2.5, quiet=0.5)
+                    continue
+            if qi >= mq * min_qi_pct and eq >= mq * 0.85 and (mnl == 0 or nl >= mnl * min_neili_pct):
+                return True
+            time.sleep(1.5)
+        st = self.bot.hpbrief()
+        mq = st.get("max_qi", 0)
+        mnl = st.get("max_neili", 0)
+        return bool(
+            mq > 0
+            and st.get("qi", 0) >= mq * 0.75
+            and st.get("eff_qi", 0) >= mq * 0.75
+            and (mnl == 0 or st.get("neili", 0) >= min(mnl * 0.50, 150))
+        )
+
+    def _prep_xiake_combat(self):
+        """Verify combat readiness and configure wimpy / jiali / weapon."""
+        st = self.bot.hpbrief()
+        mnl = st.get("max_neili", 0)
+        mq = st.get("max_qi", 0)
+        if mnl < self.XIAKE_MIN_MAX_NEILI or mq < self.XIAKE_MIN_MAX_QI:
+            log(f"xiake: stats below combat floor (max_neili={mnl}, max_qi={mq})")
+            return False
+        self.send("wimpy 45", wait=2.0)
+        self.send("jiali 0", wait=2.0)
+        inv = self.inventory()
+        if "[主兵] --" in inv or ("主兵" in inv and "剑" not in inv.split("主兵", 1)[0].splitlines()[-1]):
+            self.send("wield sword", wait=2.0)
+        return True
+
+    def _retreat_from_zhulou(self):
+        """Leave 竹楼 -> 山寨 -> 山路(山寨口) safely."""
+        for _ in range(8):
+            r = self.where()
+            if r == "山路":
+                return True
+            if r == "太极真意阁":
+                return False
+            if r == "竹楼":
+                self.send("halt", wait=1.5)
+                self._mv_hostile_safe("n", "山寨", max_attempts=4)
+                continue
+            if r == "山寨":
+                self._mv_hostile_safe("w", "山路", max_attempts=4)
+                continue
+            break
+        return self.where() == "山路"
+
+    def _loot_yin_zhuozi(self):
+        """Loot 银镯子 from our bandit leader's corpse (handles multiple corpses)."""
+        for cmd in (
+            "get zhuozi from corpse",
+            "get zhuozi from corpse 2",
+            "get zhuozi from corpse 3",
+            "get yin zhuozi",
+        ):
+            out = self.send(cmd, wait=2.5, quiet=0.5)
+            if "银镯子" in out and ("搜出" in out or "捡起" in out):
+                log("xiake: looted 银镯子")
+                return True
+        if "银镯子" in self.inventory():
+            return True
+        return False
+
+    def _fight_tufeitou(self, name, uid, max_rounds=12, max_seconds=480):
+        """Hit-and-run combat against our 土匪头 in 竹楼 with retreat & recovery."""
+        deadline = time.monotonic() + max_seconds
+        for rnd in range(1, max_rounds + 1):
+            if time.monotonic() >= deadline:
+                log("xiake: combat time budget exhausted")
+                break
+            if self.where() != "山路":
+                if not self._retreat_from_zhulou():
+                    log(f"xiake: cannot reach 山路 staging room (at {self.room})")
+                    return False
+            if not self._recover_for_combat():
+                log("xiake: unable to recover safely before combat round")
+                return False
+            if not self._walk_hostile_safe([("e", "山寨"), ("s", "竹楼")]):
+                log("xiake: failed to enter 竹楼")
+                self._retreat_from_zhulou()
+                continue
+            room, _, tail = self.look()
+            if room != "竹楼":
+                self._retreat_from_zhulou()
+                continue
+            target = self._parse_my_tufeitou(tail, name, uid)
+            if not target:
+                if self._loot_yin_zhuozi():
+                    self._retreat_from_zhulou()
+                    return True
+                log("xiake: target 土匪头 not found in 竹楼")
+                self._retreat_from_zhulou()
+                return False
+            log(f"xiake: round {rnd}/{max_rounds} attacking {target}")
+            out = self.send(f"kill {target}", wait=2.5, quiet=0.5)
+            if "这里没有这个人" in out:
+                if self._loot_yin_zhuozi():
+                    self._retreat_from_zhulou()
+                    return True
+                self._retreat_from_zhulou()
+                return False
+            round_end = min(deadline, time.monotonic() + 45.0)
+            while time.monotonic() < round_end:
+                chunk = self.bot.wait_output(2.0, quiet=0.4)
+                combined = out + "\n" + chunk
+                out = ""
+                killed_mine = (
+                    "你消灭了武当山周围" in combined
+                    or (name and f"{name}的土匪头死了" in combined)
+                    or (not name and "土匪头死了" in combined)
+                )
+                if killed_mine:
+                    log("xiake: 土匪头 defeated!")
+                    got = self._loot_yin_zhuozi()
+                    self.send("yun recover", wait=2.0, quiet=0.4)
+                    self._retreat_from_zhulou()
+                    return got
+                if "太极真意阁" in combined:
+                    log("xiake: rescued to 太极真意阁; aborting combat")
+                    return False
+                if "看来该找机会逃跑了" in combined or "山寨 -" in combined:
+                    log(f"xiake: round {rnd} auto-fled via wimpy")
+                    self._retreat_from_zhulou()
+                    break
+                st = self.bot.hpbrief()
+                mq = st.get("max_qi", 0)
+                eq = st.get("eff_qi", mq)
+                qi = st.get("qi", mq)
+                nl = st.get("neili", 0)
+                if mq > 0 and (qi < mq * 0.50 or eq < mq * 0.60 or nl < 80):
+                    log(f"xiake: round {rnd} tactical retreat (qi={qi}/{mq} eff={eq} nl={nl})")
+                    self._retreat_from_zhulou()
+                    break
+                if mq > 0 and qi < eq * 0.80 and nl >= 40:
+                    self.send("yun recover", wait=2.0, quiet=0.4)
+                # Check if fight quietly ended (e.g. target died or we already left)
+                if not chunk.strip():
+                    r2, _, t2 = self.look()
+                    if r2 == "太极真意阁":
+                        log("xiake: at 太极真意阁; aborting combat")
+                        return False
+                    if r2 != "竹楼":
+                        self._retreat_from_zhulou()
+                        break
+                    if not self._parse_my_tufeitou(t2, name, uid):
+                        got = self._loot_yin_zhuozi()
+                        self._retreat_from_zhulou()
+                        return got
+            else:
+                self._retreat_from_zhulou()
+        log("xiake: max combat rounds reached without killing 土匪头")
+        self._retreat_from_zhulou()
+        return False
+
+    def _return_from_xiake_area(self):
+        """Walk back to 十方堂 from any room in the 侠客 quest area."""
+        for _ in range(30):
+            r, ex, _ = self.look()
+            if r == "十方堂":
+                return True
+            if r == "竹楼":
+                self._retreat_from_zhulou(); continue
+            if r == "山寨":
+                self._mv_hostile_safe("w", "山路"); continue
+            if r == "草屋":
+                self._walk_hostile_safe(self.CAOWU_TO_SHANLU); continue
+            if r == "小路":
+                self._walk_hostile_safe(self.CAOWU_TO_SHANLU[1:]); continue
+            if r == "村口":
+                self._walk_hostile_safe(self.CAOWU_TO_SHANLU[2:]); continue
+            if r == "华阳岩":
+                self._mv_hostile_safe("nd", "山路"); continue
+            if r == "山路":
+                if "northwestdown" in ex:
+                    self._walk_checked(self.SHANLU_TO_YUZHENGONG); continue
+                if "northeast" in ex and "east" in ex:
+                    self._walk_hostile_safe([("ne", "华阳岩"), ("nd", "山路")]); continue
+            if r == "隐仙岩":
+                self._walk_checked(self.SHANLU_TO_YUZHENGONG[1:]); continue
+            if r == "蒿口":
+                self._walk_checked(self.SHANLU_TO_YUZHENGONG[2:]); continue
+            if r == "土路":
+                self._walk_checked(self.SHANLU_TO_YUZHENGONG[3:]); continue
+            if r == "草店":
+                self._mv_hostile_safe("sw", "遇真宫"); continue
+            if r == "遇真宫":
+                return self.go_shifang_from_yuzhengong()
+            if r in ("进山门", "元和观", "好汉坡", "回龙观", "磨针井", "太子坡", "剑河桥", "上十八盘"):
+                # Walk down to 遇真宫 or directly up via to_shifang
+                idx_map = {
+                    "进山门": 2, "元和观": 3, "好汉坡": 5, "回龙观": 6,
+                    "磨针井": 8, "太子坡": 9,
+                }
+                if r in idx_map:
+                    if self._walk_checked(self.YUZHENGONG_TO_JIANHEQIAO[idx_map[r]:]):
+                        self.mv("w")
+                        continue
+                return self.to_shifang()
+            return self.to_shifang()
+        return self.where() == "十方堂"
+
+    def _xiake_abort(self, reason):
+        log(f"xiake: aborting ({reason})")
+        self._return_from_xiake_area()
+        self.to_shifang()
+        self.heal_if_injured()
+        self.cancel(f"xiake: {reason}")
+        return False
+
+    def do_xiake(self):
+        """Automated 武当侠客 (fighter) quest with hit-and-run combat & safety exit."""
+        if not self._prep_xiake_combat():
+            self.cancel("xiake: character below combat safety threshold")
+            return False
+        self._recover_for_combat(min_qi_pct=0.90, min_neili_pct=0.75)
+        name, uid = self._char_identity()
+        if not self.go_yuzhengong():
+            return self._xiake_abort("failed to reach 遇真宫")
+        if not self._walk_checked(self.YUZHENGONG_TO_SHANLU):
+            return self._xiake_abort("failed to reach 山路")
+        if not self._walk_hostile_safe(self.SHANLU_TO_CAOWU):
+            return self._xiake_abort("failed to reach 草屋")
+        ask_out = self.send("ask cui about 麻烦", wait=3.5, quiet=0.8)
+        log("xiake cui: " + " ".join(clean(ask_out).split())[:120])
+        if "让人没法活" in ask_out:
+            return self._xiake_abort("quest not active at 崔老汉")
+        if not self._walk_hostile_safe(self.CAOWU_TO_SHANLU):
+            return self._xiake_abort("failed to return from 草屋 to 山路")
+        if not self._fight_tufeitou(name, uid):
+            return self._xiake_abort("unable to defeat 土匪头 safely")
+        # Return 银镯子 to 崔老汉
+        self._recover_for_combat(min_qi_pct=0.75, min_neili_pct=0.40, max_rounds=5)
+        if not self._walk_hostile_safe(self.SHANLU_TO_CAOWU):
+            return self._xiake_abort("failed to return to 草屋 with 银镯子")
+        gout = self.send("give yin zhuozi to cui", wait=3.5, quiet=0.8)
+        if "太感谢" not in gout and "银镯子" in self.inventory():
+            gout = self.send("give cui yin zhuozi", wait=3.5, quiet=0.8)
+        log("xiake give: " + " ".join(clean(gout).split())[:120])
+        self.send("drop ma sheng", wait=2.0)
+        if "太感谢" not in gout and "银镯子" in self.inventory():
+            return self._xiake_abort("崔老汉 did not accept 银镯子")
+        if not self._walk_hostile_safe(self.CAOWU_TO_SHANLU):
+            return self._xiake_abort("failed to leave 草屋 after delivery")
+        if not self._walk_checked(self.SHANLU_TO_YUZHENGONG):
+            return self._xiake_abort("failed to return to 遇真宫")
+        if not self.go_shifang_from_yuzhengong():
+            self.to_shifang()
+        tout = self.turnin()
+        if "奖励" in tout or "完成了侠客" in tout or "侠客任务" in tout:
+            self.stats["xiake"] = self.stats.get("xiake", 0) + 1
+            self.heal_if_injured()
+            return True
+        log("xiake: turn-in not accepted; cancelling")
+        self.cancel("xiake turn-in not accepted")
+        return False
+
     # ---------- main loop ----------
     def loop(self, minutes=50.0, learn_every=6):
         deadline = time.monotonic() + minutes * 60  # monotonic: host suspend/freeze must not eat the quest budget
@@ -1840,15 +2361,8 @@ class Q:
                 log("quest: 诵经")
                 self.do_songjing(c)
             elif qtype == "xiake":
-                # 侠客 (fighter) is only assigned from exp 50000 (chongxu.c explimit).
-                # It needs combat: maze 土匪 attack on sight and block the exit, and the
-                # 土匪头 in 竹楼 must be killed for the 银镯子 (help newbie-wudang:
-                # bring full newbie gear and full skills; strong 土匪头 use perform).
-                # Skipped until a safe combat routine exists. Cancelling counts as a
-                # failure, which raises this quest's weight by 10% each time, and the
-                # next quest is only offered ~120-160 s after the assignment.
-                log("quest: 侠客 (combat: maze 土匪 + 土匪头) -> cancel: " + " ".join(c.split())[:120])
-                self.cancel("xiake skipped: combat quest not safe for this character")
+                log("quest: 侠客")
+                self.do_xiake()
             else:
                 log("unknown quest reply: " + " ".join(c.split())[:200])
                 time.sleep(5)
