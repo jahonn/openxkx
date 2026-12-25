@@ -74,6 +74,17 @@ class XiakeTargetAndPrepTests(unittest.TestCase):
         q.send = lambda cmd, **kw: score_out
         self.assertEqual(q._char_identity(), ("测试道童", "testuser"))
 
+    def test_char_identity_ignores_ambient_rumor_and_qq_lines(self):
+        q = make_q()
+        score_out = (
+            "【谣言】某人: 听说路人甲(otheruser)在百晓生任务中获得一颗宝物!\n"
+            "【北侠QQ群】屠鸡勇士 某门派-路人乙(Othertwo)(123456): hi\n"
+            "┌───人物详情──────────────────────┬────────┐\n"
+            "│ 武当派道童 测试道童(Testuser) √                            │\n"
+        )
+        q.send = lambda cmd, **kw: score_out
+        self.assertEqual(q._char_identity(), ("测试道童", "testuser"))
+
     def test_parse_my_tufeitou_ignores_other_players(self):
         tail = (
             "    三位路人甲的土匪头(Otheruser's tufeitou)\n"

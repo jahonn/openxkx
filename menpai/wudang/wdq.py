@@ -1834,11 +1834,17 @@ class Q:
         if self._identity:
             return self._identity
         out = clean(self.send("score", wait=4.0, quiet=0.8))
-        # Example: │ 武当派道童 测试道童(Testuser) √
-        m = re.search(r"([^\s│└┌├()]+)\(([A-Za-z][A-Za-z0-9_]*)\)", out)
-        if m:
-            self._identity = (m.group(1), m.group(2).lower())
-            return self._identity
+        # Restrict to box lines inside 人物详情 so ambient 【谣言】/【北侠QQ群】
+        # lines like "听说乌衣长老(wyzl)..." never poison the cached identity.
+        body = out.split("人物详情", 1)[1] if "人物详情" in out else out
+        for line in body.splitlines():
+            s = line.lstrip()
+            if not s.startswith("│"):
+                continue
+            m = re.search(r"([^\s│└┌├()]+)\(([A-Za-z][A-Za-z0-9_]*)\)", s)
+            if m:
+                self._identity = (m.group(1), m.group(2).lower())
+                return self._identity
         return ("", "")
 
     @staticmethod
