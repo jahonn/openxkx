@@ -493,5 +493,69 @@ class XiakeEndToEndTests(unittest.TestCase):
         self.assertIn("kill testuser's tufeitou", sent)
         self.assertIn("exert powerup", sent)
 
+
+
+class XiakeCooldownAndHostileBacktrackTests(unittest.TestCase):
+    def test_do_xiake_respects_post_failure_cooldown(self):
+        q = make_q()
+        q._xiake_cooldown_until = wdq.time.monotonic() + 600.0
+        cancelled = []
+        q.cancel = lambda reason="": cancelled.append(reason)
+        q._prep_xiake_combat = lambda: (_ for _ in ()).throw(AssertionError("should not prep during cooldown"))
+        q.go_yuzhengong = lambda: (_ for _ in ()).throw(AssertionError("should not walk during cooldown"))
+
+        self.assertFalse(q.do_xiake())
+        self.assertEqual(len(cancelled), 1)
+        self.assertIn("cooldown", cancelled[0])
+
+    def test_do_xiake_sets_cooldown_when_fight_fails(self):
+        q = make_q()
+        q._xiake_cooldown_until = 0.0
+        q._prep_xiake_combat = lambda: True
+        q._recover_for_combat = lambda **kw: True
+        q._char_identity = lambda: ("沈青岚", "qinglanxu")
+        q.go_yuzhengong = lambda: True
+        q._walk_checked = lambda steps: True
+        q._walk_hostile_safe = lambda steps: True
+        q.send = lambda cmd, **kw: "崔老汉说到：帮我拿回来！"
+        q._fight_tufeitou = lambda name, uid: False
+        aborted = []
+        q._xiake_abort = lambda reason: (aborted.append(reason), False)[1]
+
+        before = wdq.time.monotonic()
+        self.assertFalse(q.do_xiake())
+        self.assertEqual(aborted, ["unable to defeat 土匪头 safely"])
+        self.assertGreaterEqual(q._xiake_cooldown_until, before + q.XIAKE_FAIL_COOLDOWN - 5.0)
+
+    def test_walk_hostile_safe_recovers_when_pushed_back_to_prev_origin(self):
+        q = make_q()
+        q.room = "山路"
+        calls = []
+        recovered = []
+
+        def fake_mv(d, expect, expect_exit=None):
+            calls.append(d)
+            if d == "su":
+                q.room = "华阳岩"
+                return True
+            if d == "sw" and calls.count("sw") == 1:
+                # Simulate wimpy fleeing back from 华阳岩 to 山路
+                q.room = "山路"
+                return False
+            if d == "sw":
+                q.room = "山路"
+                return True
+            return False
+
+        q._mv_hostile_safe = fake_mv
+        q.look = lambda: (q.room, "southup、east 和 northwestdown", "")
+        q._recover_for_combat = lambda **kw: (recovered.append(kw), True)[1]
+
+        steps = [("su", "华阳岩"), ("sw", "山路", "northeast")]
+        self.assertTrue(q._walk_hostile_safe(steps))
+        self.assertEqual(calls, ["su", "sw", "su", "sw"])
+        self.assertEqual(len(recovered), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

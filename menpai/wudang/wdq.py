@@ -259,6 +259,7 @@ class Q:
         self.stats = {"zhenfa": 0, "caiqi": 0, "liandan": 0, "songjing": 0, "xiake": 0, "cancel": 0}
         self._identity = None
         self.fullme_block = False
+        self._xiake_cooldown_until = 0.0
 
     # ---------- basics ----------
     def send(self, cmd, wait=3.0, quiet=0.5, until=None):
@@ -1846,6 +1847,7 @@ class Q:
     XIAKE_WIMPY = 65
     XIAKE_RETREAT_QI_PCT = 0.65
     XIAKE_RETREAT_EFF_PCT = 0.70
+    XIAKE_FAIL_COOLDOWN = 1200.0
     COMBAT_BLOCK_RE = re.compile(r"逃跑失败|拦住你|把路一挡|正在战斗|战斗中|忙着呢")
 
     def _char_identity(self):
@@ -2074,14 +2076,36 @@ class Q:
         return False
 
     def _walk_hostile_safe(self, steps):
-        for step in steps:
+        i = 0
+        backtracks = 0
+        step_origins = {}
+        while i < len(steps):
+            step = steps[i]
             if len(step) == 3:
                 d, expect, expect_exit = step
             else:
                 d, expect = step
                 expect_exit = None
-            if not self._mv_hostile_safe(d, expect, expect_exit=expect_exit):
-                return False
+            step_origins[i] = self.room
+            if self._mv_hostile_safe(d, expect, expect_exit=expect_exit):
+                i += 1
+                continue
+            # If road-bandit combat / wimpy pushed us back to the previous step's
+            # origin room (e.g. fled 华阳岩 -> 山路 while clearing tufei), recover
+            # qi and step back one index instead of aborting the whole walk.
+            prev_origin = step_origins.get(i - 1) if i > 0 else None
+            if i > 0 and prev_origin and backtracks < 2:
+                room, _, _ = self.look()
+                if room and room == prev_origin:
+                    backtracks += 1
+                    log(
+                        f"hostile_walk: pushed back to {room} on step {i} ({d}); "
+                        f"recovering and retrying from step {i - 1}"
+                    )
+                    self._recover_for_combat(min_qi_pct=0.75, min_neili_pct=0.35, max_rounds=4)
+                    i -= 1
+                    continue
+            return False
         return True
 
     def _combat_engine(self):
@@ -2381,6 +2405,13 @@ class Q:
 
     def do_xiake(self):
         """Automated 武当侠客 (fighter) quest with hit-and-run combat & safety exit."""
+        now = time.monotonic()
+        cooldown_until = getattr(self, "_xiake_cooldown_until", 0.0)
+        if now < cooldown_until:
+            rem = max(1, int(cooldown_until - now))
+            log(f"xiake: post-failure cooldown ({rem}s remaining, letting stacked bosses despawn); cancelling at 十方堂")
+            self.cancel(f"xiake: cooldown ({rem}s remaining)")
+            return False
         if not self._prep_xiake_combat():
             self.cancel("xiake: character below combat safety threshold")
             return False
@@ -2399,7 +2430,9 @@ class Q:
         if not self._walk_hostile_safe(self.CAOWU_TO_SHANLU):
             return self._xiake_abort("failed to return from 草屋 to 山路")
         if not self._fight_tufeitou(name, uid):
+            self._xiake_cooldown_until = time.monotonic() + self.XIAKE_FAIL_COOLDOWN
             return self._xiake_abort("unable to defeat 土匪头 safely")
+        self._xiake_cooldown_until = 0.0
         # Return 银镯子 to 崔老汉
         self._recover_for_combat(min_qi_pct=0.75, min_neili_pct=0.40, max_rounds=5)
         if not self._walk_hostile_safe(self.SHANLU_TO_CAOWU):
