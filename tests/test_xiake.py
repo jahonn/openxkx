@@ -426,7 +426,13 @@ class XiakeEndToEndTests(unittest.TestCase):
         sent = []
         q.send = lambda cmd, **kw: (sent.append(cmd), "你身上没有那么多白银。")[1]
         self.assertFalse(q._escape_jail())
-        self.assertEqual(sent, ["give 10 silver to yu zu"])
+        # Bribe is tried once; without 10 silver the fallback is the 狱卒 knockout
+        # rescue (sect rescue -> 太极真意阁).  Here the fake never leaves 监狱, so it
+        # fails, but it must not re-bribe in a loop.
+        self.assertEqual(sent[0], "give 10 silver to yu zu")
+        self.assertEqual(sent.count("give 10 silver to yu zu"), 1)
+        self.assertIn("kill yu zu", sent)
+        self.assertIn("wear all", sent)
 
     def test_mv_hostile_safe_rejects_wrong_shanlu_by_expect_exit(self):
         q = make_q()

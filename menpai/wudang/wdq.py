@@ -510,6 +510,11 @@ class Q:
             if r in ("监狱", "林中小路", "竹楼", "山寨", "小树林", "草屋", "小路", "村口", "华阳岩", "隐仙岩", "蒿口", "土路", "草店", "遇真宫", "进山门", "元和观", "好汉坡", "回龙观", "磨针井"):
                 if self._return_from_xiake_area():
                     return True
+                if r == "监狱":
+                    # Never spin here: a failed jail escape used to be retried 35 times
+                    # (and again on every loop restart), re-bribing 狱卒 every few seconds.
+                    log("to_shifang: still in 监狱 after escape attempts; stopping route")
+                    return False
                 continue
             if r == "小校场":
                 if self.leave_xiaochang():
@@ -2175,7 +2180,15 @@ class Q:
         return True
 
     def _escape_jail(self):
-        """Escape the bandit 监狱 (north cell -> s -> south cell -> bribe 狱卒 10 silver -> s -> 山寨)."""
+        """Escape the bandit 监狱 (north cell -> s -> south cell -> bribe 狱卒 10 silver -> s -> 山寨).
+
+        Source: newbiequest/wudang/fighter/npc/yu-zu.c opens jianyu1's south exit to
+        /d/wudang/tufeicun only when given money worth >= 1000 (10 两白银).  There is
+        no key, lock or timed release.  With less than 10 silver the verified way out
+        (2026-12-25 18:43) is to let 狱卒 knock us out: the sect rescue
+        「师门弟子及时赶到，将你送入『太极真意阁』救治」 moves us to 太极真意阁.
+        """
+        bribe_failed = False
         for _ in range(6):
             r, ex, tail = self.look()
             if r != "监狱":
@@ -2190,15 +2203,105 @@ class Q:
             if "south" in ex_str:
                 self.mv("s")
                 continue
+            # Always try the bribe once: inventory text for money is not reliable
+            # ("一两白银" vs "白银×N"), the server reply is.
             out = self.send("give 10 silver to yu zu", wait=3.0, quiet=0.6)
             if any(k in out for k in ("你没有那么多", "你身上没有", "哪有这东西", "没有这样东西")):
-                log("jail: insufficient silver (<10) to bribe 狱卒; cannot auto-escape")
-                return False
+                bribe_failed = True
+                break
             if any(k in out for k in ("打开", "小门", "给狱卒", "十两白银")):
                 log("jail: bribed 狱卒 10 silver, exiting south to 山寨")
                 self.mv("s")
                 continue
+        if bribe_failed:
+            log("jail: fewer than 10 silver; cannot bribe 狱卒, using knockout rescue instead")
+            return self._escape_jail_by_rescue()
         return self.where() != "监狱"
+
+    def _escape_jail_by_rescue(self):
+        """Get knocked out by 狱卒 so the sect rescue carries us to 太极真意阁.
+
+        Fight unarmed, without armour and with jiali 0 / wimpy 0 so 狱卒 wins before we
+        kill him (a dead 狱卒 could not knock us out).  Equipment is put back on after.
+        """
+        if getattr(self, "_jail_rescue_failed", False):
+            return False
+        self.send("wimpy 0", wait=1.5)
+        self.send("jiali 0", wait=1.5)
+        self.send("unwield zhujian", wait=1.5)
+        self.send("remove all", wait=2.0)
+        fight_out = self.send("kill yu zu", wait=3.0)
+        rescued = False
+        if any(k in fight_out for k in ("想杀死你", "看起来", "吼道")) or not fight_out.strip():
+            deadline = time.monotonic() + 150.0
+            while time.monotonic() < deadline:
+                time.sleep(4.0)
+                if hasattr(self.bot, "is_unconscious") and self.bot.is_unconscious():
+                    rescued = True
+                    break
+                r = self.where()
+                if r and r != "监狱":
+                    rescued = True
+                    break
+        else:
+            log("jail: 狱卒 fight did not start: " + " ".join(fight_out.split())[:80])
+        if rescued and hasattr(self.bot, "wait_until_awake"):
+            self.bot.wait_until_awake()
+        # Re-equip regardless of outcome.
+        self.send("halt", wait=1.5)
+        self.send("wear all", wait=2.0)
+        self.send("wield zhujian", wait=2.0)
+        self.send(f"wimpy {self.XIAKE_WIMPY}", wait=1.5)
+        r = self.where()
+        if r == "监狱":
+            log("jail: knockout rescue did not move us out of 监狱")
+            self._jail_rescue_failed = True
+            return False
+        log(f"jail: rescued by sect after 狱卒 knockout; now at {r}")
+        return True
+
+    FOREST_ROOMS = ("小树林", "树丛", "榕树下", "密林", "林间小路", "林间空地")
+    FOREST_JAIL_SECONDS = 360  # maze2.c: enter forest >= 360s after ask 崔老汉 -> 监狱
+
+    def _xiake_forest_overdue(self, margin=60):
+        t0 = getattr(self, "_xiake_fight_stime", None)
+        return bool(t0) and time.time() - t0 >= self.FOREST_JAIL_SECONDS - margin
+
+    def _leave_forest(self):
+        """Leave a 小树林 maze room promptly (maze2.c jails after the 360s quest clock).
+
+        First use the previously verified `enter` -> 山寨 step.  If that does not get
+        us out (maze exits differ per room), walk visible exits, preferring `enter`,
+        and stop as soon as the room is no longer forest.
+        """
+        self._mv_hostile_safe("enter", "山寨", max_attempts=2)
+        for _ in range(8):
+            r, ex, _tail = self.look()
+            if r is None:
+                r = self.room
+            if r == "监狱":
+                return False
+            if r not in self.FOREST_ROOMS:
+                return True
+            exits = re.findall(r"[a-z]+", ex or "")
+            order = [d for d in ("enter",) if d in exits] + [d for d in exits if d != "enter"]
+            if not order:
+                order = ["enter"]
+            moved = False
+            for d in order:
+                out = self.send(d, wait=2.5, quiet=0.5)
+                if "待了太长时间" in out or "被抓到土匪窝" in out:
+                    log("forest: captured into 监狱 while leaving 小树林")
+                    return False
+                if "没有出路" in out or "把路一挡" in out or "拦住" in out:
+                    continue
+                moved = True
+                break
+            if not moved:
+                # Blocked by a forest 土匪: fight it briefly rather than wait out the clock.
+                self.send("kill tu fei", wait=3.0)
+        r = self.where()
+        return r not in self.FOREST_ROOMS and r != "监狱"
 
     def _retreat_from_zhulou(self):
         """Leave 竹楼 -> 山寨 -> 山路(山寨口) safely."""
@@ -2219,8 +2322,11 @@ class Q:
                 self.send("halt", wait=1.5)
                 self._mv_hostile_safe("n", "山寨", max_attempts=4)
                 continue
-            if r == "小树林":
-                self._mv_hostile_safe("enter", "山寨", max_attempts=4)
+            if r in self.FOREST_ROOMS:
+                if not self._leave_forest():
+                    if self.where() == "监狱":
+                        continue
+                    return False
                 continue
             if r == "山寨":
                 self._mv_hostile_safe("w", "山路", max_attempts=4)
@@ -2267,6 +2373,17 @@ class Q:
                 check_weapon=True,
                 weapon_fallback_fn=self._fetch_backup_sword,
             )
+            if self._xiake_forest_overdue():
+                # Past ~300s since ask 崔老汉: a random wimpy flee from 山寨/竹楼 can land
+                # in the 小树林 maze, and maze2.c then jails us (>= 360s).  Fight it out;
+                # a knockout is rescued to 太极真意阁, which is recoverable.
+                if not getattr(self, "_xiake_wimpy_off", False):
+                    log("xiake: forest jail clock near 360s; setting wimpy 0 to avoid fleeing into 小树林")
+                    self.send("wimpy 0", wait=1.5)
+                    self._xiake_wimpy_off = True
+            elif getattr(self, "_xiake_wimpy_off", False):
+                self.send(f"wimpy {self.XIAKE_WIMPY}", wait=1.5)
+                self._xiake_wimpy_off = False
             if not self._walk_hostile_safe([("e", "山寨"), ("s", "竹楼")]):
                 log("xiake: failed to enter 竹楼")
                 self._retreat_from_zhulou()
@@ -2359,8 +2476,10 @@ class Q:
                 self._mv_hostile_safe("wd", "山寨"); continue
             if r == "竹楼":
                 self._retreat_from_zhulou(); continue
-            if r == "小树林":
-                self._mv_hostile_safe("enter", "山寨"); continue
+            if r in self.FOREST_ROOMS:
+                if not self._leave_forest() and self.where() != "监狱":
+                    return False
+                continue
             if r == "山寨":
                 self._mv_hostile_safe("w", "山路"); continue
             if r == "草屋":
@@ -2422,6 +2541,11 @@ class Q:
         if not self._walk_hostile_safe(self.SHANLU_TO_CAOWU):
             return self._xiake_abort("failed to reach 草屋")
         ask_out = self.send("ask cui about 麻烦", wait=3.5, quiet=0.8)
+        # cuilaohan.c sets quest_fighter/fight_stime here; maze2.c jails anyone who
+        # enters a 小树林 room >= 360s after that.  Retries keep the same quest, so the
+        # clock keeps running across retries.
+        if not getattr(self, "_xiake_fight_stime", None):
+            self._xiake_fight_stime = time.time()
         log("xiake cui: " + " ".join(clean(ask_out).split())[:120])
         if "让人没法活" in ask_out:
             return self._xiake_abort("quest not active at 崔老汉")
@@ -2444,6 +2568,10 @@ class Q:
                 log("xiake: retry could not reach 山路")
                 continue
             won = self._fight_tufeitou(name, uid)
+        self._xiake_fight_stime = None
+        if getattr(self, "_xiake_wimpy_off", False):
+            self.send(f"wimpy {self.XIAKE_WIMPY}", wait=1.5)
+            self._xiake_wimpy_off = False
         if not won:
             return self._xiake_abort("unable to defeat 土匪头 safely")
         # Return 银镯子 to 崔老汉

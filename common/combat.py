@@ -51,6 +51,12 @@ AGGRO_RE = re.compile(r"想杀死你|扑了上来|和你打了起来")
 QISHI_RE = re.compile(r"气势：(\d+)%")
 QISHI_LOW_RE = re.compile(r"蓄势不足，目前只积累了(\d+)%气势")
 
+# force/recover.c and force/regenerate.c spend 100 neili per in-combat use.
+COMBAT_RECOVER_NEILI_COST = 100
+# jiali spends roughly the jiali value per connecting hit; keep a margin for hits
+# landed between the last hpbrief and the perform.
+PERFORM_NEILI_MARGIN = 60
+
 
 @dataclass(frozen=True)
 class PerformSpec:
@@ -277,6 +283,10 @@ class CombatEngine:
             return has_wielded_weapon(get_inv())
         return False
 
+    def _spend_cached_neili(self, amount: int) -> None:
+        if self._last_vitals and "neili" in self._last_vitals:
+            self._last_vitals["neili"] = max(0, int(self._last_vitals.get("neili", 0)) - int(amount))
+
     def set_jiali(self, value: int) -> None:
         """Set jiali only when it actually changes."""
         if self._active_jiali == value:
@@ -417,7 +427,7 @@ class CombatEngine:
         for spec in self.config.performs:
             if spec.min_qishi > 0 and (self._qishi is None or self._qishi < spec.min_qishi):
                 continue
-            if st and (nl < spec.min_neili or qi_pct < spec.min_qi_pct):
+            if st and (nl < spec.min_neili + PERFORM_NEILI_MARGIN or qi_pct < spec.min_qi_pct):
                 continue
             last = self._perform_cd.get(spec.cmd, 0.0)
             if now - last < spec.cooldown:
@@ -428,6 +438,13 @@ class CombatEngine:
             q = parse_qishi(out)
             if q is not None:
                 self._qishi = q
+            if "内力不足" in out or "内力不够" in out:
+                # Server refused for neili: cached value was too high. Mark it low so
+                # we do not immediately retry the same perform.
+                if self._last_vitals:
+                    self._last_vitals["neili"] = min(int(self._last_vitals.get("neili", 0)), spec.min_neili - 1)
+                self._perform_cd[spec.cmd] = now + spec.cooldown
+                continue
             if "蓄势不足" in out:
                 # Not enough 气势 yet; retry once it builds up.
                 self._perform_cd[spec.cmd] = 0.0
@@ -580,9 +597,15 @@ class CombatEngine:
             if mq > 0 and qi < eq * self.config.recover_qi_pct and nl >= 40:
                 self._send("yun recover", wait=1.5, quiet=0.3)
                 recovers_used += 1
+                # kungfu/skill/force/recover.c: in combat recover costs 100 neili.
+                # Keep the cached vitals honest so the next perform check does not
+                # use the pre-recover neili (18:18:01 recover 489 -> ~389, then
+                # 太极剑·缠 refused with 「你的内力不足」 at 18:18:06).
+                self._spend_cached_neili(COMBAT_RECOVER_NEILI_COST)
             elif ej > 0 and jing < ej * self.config.recover_jing_pct and nl >= 40:
                 self._send("yun regenerate", wait=1.5, quiet=0.3)
                 recovers_used += 1
+                self._spend_cached_neili(COMBAT_RECOVER_NEILI_COST)
 
             if not chunk.strip() and verify_fn is not None:
                 verdict = verify_fn()
