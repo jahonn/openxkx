@@ -1969,10 +1969,20 @@ class Q:
                     return True
             if self.COMBAT_BLOCK_RE.search(out):
                 if "拦住你" in out or "把路一挡" in out:
-                    # Road bandit (cunkou / tufeicun) blocks leaving while fighting;
-                    # fight it briefly while keeping qi safe.
-                    log(f"hostile_mv {direction}: road bandit blocking, clearing")
-                    for _ in range(8):
+                    # Road bandit (华阳岩 / 村口 / 山寨) blocks leaving even before combat starts;
+                    # actively engage and clear it while keeping qi safe.
+                    _, _, t_cur = self.look()
+                    blocker = None
+                    for label, bid in (("小土匪", "xiao tufei"), ("小喽罗", "xiao louluo"), ("土匪", "tufei")):
+                        if label in t_cur and f"{label}头" not in t_cur:
+                            blocker = bid
+                            break
+                    if blocker is None and "土匪(" in t_cur:
+                        blocker = "tufei"
+                    log(f"hostile_mv {direction}: road bandit blocking, clearing ({blocker or 'active'})")
+                    if blocker:
+                        self.send(f"kill {blocker}", wait=2.0, quiet=0.4)
+                    for _ in range(12):
                         st = self.bot.hpbrief()
                         mq = st.get("max_qi", 0)
                         if mq and st.get("qi", mq) < mq * 0.45:
@@ -1984,7 +1994,6 @@ class Q:
                             chunk = self.bot.wait_output(2.5, quiet=0.5)
                             if "死了" in chunk or "昏倒" in chunk:
                                 break
-                        # Re-check whether we can move now
                         _, _, t2 = self.look()
                         if not has_hostile_npc(t2):
                             break

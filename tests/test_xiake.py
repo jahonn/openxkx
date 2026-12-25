@@ -174,6 +174,26 @@ class XiakeCombatTests(unittest.TestCase):
         self.assertEqual(sent, ["sw", "halt", "sw"])
 
 
+    def test_mv_hostile_safe_kills_blocking_road_bandit(self):
+        q = make_q()
+        replies = iter([
+            "土匪把路一挡，狞笑道：怎么，想溜，没那么容易！\n",
+            "你对着土匪喝道：今日不是你死就是我活！\n",  # kill tufei
+            "山路 -\n    这里明显的方向有 east 和 northeast。\n",
+        ])
+        sent = []
+        q.send = lambda cmd, **kw: (sent.append(cmd), next(replies, ""))[1]
+        looks = iter([
+            ("华阳岩", "northdown southwest", "    土匪(Tufei)\n"),
+            ("华阳岩", "northdown southwest", "    土匪的尸体(Corpse)\n"),
+        ])
+        q.look = lambda: next(looks, ("华阳岩", "northdown southwest", ""))
+        q.bot.wait_seq = ["土匪死了。\n"]
+        with patch("time.sleep"):
+            self.assertTrue(q._mv_hostile_safe("sw", "山路"))
+        self.assertEqual(sent, ["sw", "kill tufei", "sw"])
+
+
 class XiakeEndToEndTests(unittest.TestCase):
     def test_do_xiake_happy_path(self):
         q = make_q()
