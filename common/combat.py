@@ -48,6 +48,9 @@ DISARM_MARKERS = (
 
 AGGRO_RE = re.compile(r"想杀死你|扑了上来|和你打了起来")
 
+QISHI_RE = re.compile(r"气势：(\d+)%")
+QISHI_LOW_RE = re.compile(r"蓄势不足，目前只积累了(\d+)%气势")
+
 
 @dataclass(frozen=True)
 class PerformSpec:
@@ -57,6 +60,9 @@ class PerformSpec:
     cooldown: float = 10.0
     min_neili: int = 400
     min_qi_pct: float = 0.55
+    # PKUXKX performs need a minimum 气势 (verified via `verify taiji-jian.chan`:
+    # 缠 needs 8%, 连 needs 12%). Casting earlier only yields「你蓄势不足」.
+    min_qishi: int = 0
 
 
 @dataclass
@@ -101,12 +107,12 @@ def wudang_sword_config(
 ) -> CombatConfig:
     """Verified Wudang sword combat preset (taiji-shengong + taiji-jian >= 50/60)."""
     pre_buffs: Tuple[Tuple[str, int], ...] = (
-        (("exert powerup", 250),) if use_powerup else ()
+        (("yun powerup", 250),) if use_powerup else ()
     )
     performs: Tuple[PerformSpec, ...] = (
         (
-            PerformSpec("perform sword.chan", cooldown=10.0, min_neili=400, min_qi_pct=0.55),
-            PerformSpec("perform sword.lian", cooldown=12.0, min_neili=480, min_qi_pct=0.75),
+            PerformSpec("perform taiji-jian.chan", cooldown=4.0, min_neili=400, min_qi_pct=0.40, min_qishi=8),
+            PerformSpec("perform taiji-jian.lian", cooldown=12.0, min_neili=480, min_qi_pct=0.40, min_qishi=12),
         )
         if use_performs
         else ()
@@ -163,6 +169,20 @@ def detect_flee_trigger(text: str, room_hints: Sequence[str] = ()) -> bool:
     return any(h and h in text for h in room_hints)
 
 
+def parse_qishi(text: str) -> Optional[int]:
+    """Return the latest own 气势 percentage reported in combat text, or None."""
+    if not text:
+        return None
+    hits = QISHI_RE.findall(text) + QISHI_LOW_RE.findall(text)
+    if not hits:
+        return None
+    # Use the last occurrence in text order.
+    last = None
+    for m in re.finditer(r"气势：(\d+)%|蓄势不足，目前只积累了(\d+)%气势", text):
+        last = int(m.group(1) or m.group(2))
+    return last
+
+
 def count_aggro_lines(text: str) -> int:
     """Count active aggro notices in a combat output chunk."""
     if not text:
@@ -213,6 +233,30 @@ class CombatEngine:
         self._log = log_fn or (lambda msg: None)
         self._perform_cd: dict[str, float] = {}
         self._active_jiali: Optional[int] = None
+        self._last_vitals: dict = {}
+        self._last_vitals_at: float = 0.0
+        self._qishi: Optional[int] = None
+
+    def read_vitals(self, retries: int = 2) -> dict:
+        """Read hpbrief, tolerating the server's hpbrief throttle.
+
+        Live logs show a second `hpbrief` sent within ~2s of the previous one is
+        silently ignored (no `#a,b,c` reply).  Returning {} in that case made
+        prepare() compute jiali 0 and skip powerup.  Retry after the throttle
+        window, then fall back to the most recent successful reading.
+        """
+        for attempt in range(retries + 1):
+            st = self.bot.hpbrief() or {}
+            if st.get("max_qi", 0) > 0 or st.get("max_neili", 0) > 0:
+                self._last_vitals = dict(st)
+                self._last_vitals_at = time.monotonic()
+                return dict(st)
+            if attempt < retries:
+                time.sleep(2.5)
+        if self._last_vitals and time.monotonic() - self._last_vitals_at < 120.0:
+            self._log("combat: hpbrief unavailable; reusing last successful vitals")
+            return dict(self._last_vitals)
+        return {}
 
     def ensure_weapon(
         self,
@@ -249,18 +293,22 @@ class CombatEngine:
         weapon_fallback_fn: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """Configure wimpy, safe jiali, weapon, and pre-combat buffs (0 busy)."""
-        st = self.bot.hpbrief() or {}
+        st = self.read_vitals()
         mnl = st.get("max_neili", 0)
         nl = st.get("neili", 0)
         self._send(f"wimpy {self.config.wimpy}", wait=2.0)
-        jiali = compute_safe_jiali(
-            mnl,
-            nl,
-            cap=self.config.jiali_cap,
-            min_neili=self.config.jiali_min_neili,
-        )
         self._active_jiali = None  # force sync before fight
-        self.set_jiali(jiali)
+        if st:
+            jiali = compute_safe_jiali(
+                mnl,
+                nl,
+                cap=self.config.jiali_cap,
+                min_neili=self.config.jiali_min_neili,
+            )
+            self.set_jiali(jiali)
+        else:
+            # Unknown vitals: do not clobber jiali with 0 based on a failed read.
+            self._log("combat: vitals unknown before fight; leaving jiali unchanged")
         weapon_ok = (
             self.ensure_weapon(
                 inventory_fn=inventory_fn,
@@ -274,16 +322,27 @@ class CombatEngine:
         return weapon_ok
 
     def apply_pre_buffs(self, st: Optional[dict] = None) -> None:
-        """Cast pre-combat buffs (e.g. exert powerup) when neili is sufficient."""
+        """Cast pre-combat buffs (e.g. yun powerup) when neili is sufficient.
+
+        If vitals could not be read, still attempt the buff: a failed read is not
+        evidence of low neili, and an already-active powerup is refused harmlessly.
+        """
         if not self.config.pre_buffs:
             return
-        cur = st if st is not None else (self.bot.hpbrief() or {})
+        cur = st if st else self.read_vitals()
+        known = bool(cur)
         nl = cur.get("neili", 0)
         for cmd, min_nl in self.config.pre_buffs:
-            if nl >= min_nl:
+            if (not known) or nl >= min_nl:
                 out = self._send(cmd, wait=2.0, quiet=0.4)
                 if "提升自己的战斗力" in out:
                     nl = max(0, nl - 100)
+                    if self._last_vitals:
+                        self._last_vitals["neili"] = nl
+                elif "已经在运功中" in out:
+                    self._log("combat: powerup already active")
+                else:
+                    self._log("combat: powerup not confirmed: " + " ".join(out.split())[:80])
 
     def recover(
         self,
@@ -350,21 +409,31 @@ class CombatEngine:
         )
 
     def _maybe_perform(self, st: dict, now: float) -> bool:
-        """Execute at most one ready perform according to priority and vitals."""
+        """Execute at most one ready perform according to priority, vitals and 气势."""
         mq = st.get("max_qi", 0)
         qi = st.get("qi", mq)
         nl = st.get("neili", 0)
         qi_pct = (qi / mq) if mq > 0 else 1.0
         for spec in self.config.performs:
-            if nl < spec.min_neili or qi_pct < spec.min_qi_pct:
+            if spec.min_qishi > 0 and (self._qishi is None or self._qishi < spec.min_qishi):
+                continue
+            if st and (nl < spec.min_neili or qi_pct < spec.min_qi_pct):
                 continue
             last = self._perform_cd.get(spec.cmd, 0.0)
             if now - last < spec.cooldown:
                 continue
             self._perform_cd[spec.cmd] = now
             out = self._send(spec.cmd, wait=1.5, quiet=0.3)
+            self._log("combat: " + spec.cmd + " -> " + " ".join(out.split())[:100])
+            q = parse_qishi(out)
+            if q is not None:
+                self._qishi = q
+            if "蓄势不足" in out:
+                # Not enough 气势 yet; retry once it builds up.
+                self._perform_cd[spec.cmd] = 0.0
+                continue
             if "自顾不暇" in out:
-                # Target already busy (e.g. sword.chan); check next perform or wait.
+                # Target already busy (e.g. chan); check next perform or wait.
                 continue
             if "没有" in out and "绝招" in out:
                 # Disable unsupported perform for this session.
@@ -394,6 +463,7 @@ class CombatEngine:
         deadline = started + budget
         performs_used = 0
         recovers_used = 0
+        self._qishi = None  # 气势 resets between fights
 
         out = ""
         if target_id:
@@ -469,7 +539,18 @@ class CombatEngine:
                     recovers_used=recovers_used,
                 )
 
-            st = self.bot.hpbrief() or {}
+            q = parse_qishi(combined)
+            if q is not None:
+                self._qishi = q
+
+            # Cast a ready perform before spending the tick on hpbrief/recover:
+            # 气势 is known from combat text, and recover previously took every
+            # tick once qi dropped below 85%, starving performs entirely.
+            if self._maybe_perform(self._last_vitals or {}, time.monotonic()):
+                performs_used += 1
+                continue
+
+            st = self.read_vitals(retries=0)
             mq = st.get("max_qi", 0)
             eq = st.get("eff_qi", mq)
             qi = st.get("qi", mq)
@@ -502,8 +583,6 @@ class CombatEngine:
             elif ej > 0 and jing < ej * self.config.recover_jing_pct and nl >= 40:
                 self._send("yun regenerate", wait=1.5, quiet=0.3)
                 recovers_used += 1
-            elif self._maybe_perform(st, time.monotonic()):
-                performs_used += 1
 
             if not chunk.strip() and verify_fn is not None:
                 verdict = verify_fn()

@@ -259,7 +259,6 @@ class Q:
         self.stats = {"zhenfa": 0, "caiqi": 0, "liandan": 0, "songjing": 0, "xiake": 0, "cancel": 0}
         self._identity = None
         self.fullme_block = False
-        self._xiake_cooldown_until = 0.0
 
     # ---------- basics ----------
     def send(self, cmd, wait=3.0, quiet=0.5, until=None):
@@ -1847,7 +1846,7 @@ class Q:
     XIAKE_WIMPY = 65
     XIAKE_RETREAT_QI_PCT = 0.65
     XIAKE_RETREAT_EFF_PCT = 0.70
-    XIAKE_FAIL_COOLDOWN = 1200.0
+    XIAKE_FIGHT_RETRIES = 3
     COMBAT_BLOCK_RE = re.compile(r"逃跑失败|拦住你|把路一挡|正在战斗|战斗中|忙着呢")
 
     def _char_identity(self):
@@ -2263,7 +2262,11 @@ class Q:
                 log("xiake: unable to recover safely before combat round")
                 return False
             # Refresh jiali (exert heal resets jiali to 0) and apply pre-combat exert powerup (0 busy)
-            engine.prepare(apply_buffs=True, check_weapon=False)
+            engine.prepare(
+                apply_buffs=True,
+                check_weapon=True,
+                weapon_fallback_fn=self._fetch_backup_sword,
+            )
             if not self._walk_hostile_safe([("e", "山寨"), ("s", "竹楼")]):
                 log("xiake: failed to enter 竹楼")
                 self._retreat_from_zhulou()
@@ -2283,12 +2286,14 @@ class Q:
             # Non-aggro stacked bosses (attitude=heroism) do NOT assist each other when we
             # target a single one; only abort on entry when multiple bosses actually aggro us.
             if boss_count >= 2 and (aggro_count >= 2 or (boss_count >= 3 and aggro_on_entry)):
+                # Previously this retreated and aborted (-> cancel), and the next
+                # 侠客 asked 崔老汉 again, spawning yet another 土匪头.  Instead fight
+                # one of them now with powerup/chan; the engine still retreats on
+                # low qi or genuine multi-aggro mid-fight.
                 log(
                     f"xiake: 竹楼 stacked with {boss_count} own 土匪头 "
-                    f"(aggro_count={aggro_count}, aggro={aggro_on_entry}); retreating safely before being surrounded"
+                    f"(aggro_count={aggro_count}, aggro={aggro_on_entry}); engaging one instead of aborting"
                 )
-                self._retreat_from_zhulou()
-                return False
             target = self._parse_my_tufeitou(tail, name, uid)
             if not target:
                 if self._loot_yin_zhuozi():
@@ -2405,13 +2410,6 @@ class Q:
 
     def do_xiake(self):
         """Automated 武当侠客 (fighter) quest with hit-and-run combat & safety exit."""
-        now = time.monotonic()
-        cooldown_until = getattr(self, "_xiake_cooldown_until", 0.0)
-        if now < cooldown_until:
-            rem = max(1, int(cooldown_until - now))
-            log(f"xiake: post-failure cooldown ({rem}s remaining, letting stacked bosses despawn); cancelling at 十方堂")
-            self.cancel(f"xiake: cooldown ({rem}s remaining)")
-            return False
         if not self._prep_xiake_combat():
             self.cancel("xiake: character below combat safety threshold")
             return False
@@ -2429,10 +2427,25 @@ class Q:
             return self._xiake_abort("quest not active at 崔老汉")
         if not self._walk_hostile_safe(self.CAOWU_TO_SHANLU):
             return self._xiake_abort("failed to return from 草屋 to 山路")
-        if not self._fight_tufeitou(name, uid):
-            self._xiake_cooldown_until = time.monotonic() + self.XIAKE_FAIL_COOLDOWN
+        won = self._fight_tufeitou(name, uid)
+        # A lost fight used to cancel the quest; the next 侠客 then asked 崔老汉
+        # again and spawned another 土匪头 (stacking).  Keep the same quest and
+        # retry the fight: 崔老汉 will not spawn again while ask_info is set, and
+        # a dead boss leaves the 银镯子 on its corpse.
+        for retry in range(1, self.XIAKE_FIGHT_RETRIES + 1):
+            if won:
+                break
+            log(f"xiake: fight not won; retry {retry}/{self.XIAKE_FIGHT_RETRIES} on the same quest (no cancel, no re-ask)")
+            self._return_from_xiake_area()
+            self.to_shifang()
+            self.heal_if_injured()
+            self._recover_for_combat(min_qi_pct=0.90, min_neili_pct=0.75)
+            if not self.go_yuzhengong() or not self._walk_checked(self.YUZHENGONG_TO_SHANLU):
+                log("xiake: retry could not reach 山路")
+                continue
+            won = self._fight_tufeitou(name, uid)
+        if not won:
             return self._xiake_abort("unable to defeat 土匪头 safely")
-        self._xiake_cooldown_until = 0.0
         # Return 银镯子 to 崔老汉
         self._recover_for_combat(min_qi_pct=0.75, min_neili_pct=0.40, max_rounds=5)
         if not self._walk_hostile_safe(self.SHANLU_TO_CAOWU):

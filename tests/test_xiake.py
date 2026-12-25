@@ -377,9 +377,9 @@ class XiakeEndToEndTests(unittest.TestCase):
         q._walk_hostile_safe = fake_enter
         q._retreat_from_zhulou = lambda: (retreats.append(True), setattr(q, "room", "山路"), True)[1]
 
-        self.assertFalse(q._fight_tufeitou("测试道童", "testuser", max_rounds=3))
-        self.assertTrue(retreats)
-        self.assertEqual([c for c in sent if c.startswith("kill ")], [])
+        # Stacked + aggro on entry no longer aborts before fighting: engage one boss.
+        q._fight_tufeitou("测试道童", "testuser", max_rounds=3)
+        self.assertNotEqual([c for c in sent if c.startswith("kill ")], [])
 
     def test_fight_retreats_on_failed_escape_line(self):
         wait_seq = [
@@ -491,41 +491,58 @@ class XiakeEndToEndTests(unittest.TestCase):
 
         self.assertTrue(q._fight_tufeitou("测试道童", "testuser", max_rounds=2))
         self.assertIn("kill testuser's tufeitou", sent)
-        self.assertIn("exert powerup", sent)
+        self.assertIn("yun powerup", sent)
 
 
 
 class XiakeCooldownAndHostileBacktrackTests(unittest.TestCase):
-    def test_do_xiake_respects_post_failure_cooldown(self):
+    def test_do_xiake_does_not_cancel_during_previous_cooldown_window(self):
+        """The removed post-failure cooldown must not cancel a fresh 侠客."""
         q = make_q()
         q._xiake_cooldown_until = wdq.time.monotonic() + 600.0
         cancelled = []
         q.cancel = lambda reason="": cancelled.append(reason)
-        q._prep_xiake_combat = lambda: (_ for _ in ()).throw(AssertionError("should not prep during cooldown"))
-        q.go_yuzhengong = lambda: (_ for _ in ()).throw(AssertionError("should not walk during cooldown"))
+        prepped = []
+        q._prep_xiake_combat = lambda: (prepped.append(True), False)[1]
 
         self.assertFalse(q.do_xiake())
-        self.assertEqual(len(cancelled), 1)
-        self.assertIn("cooldown", cancelled[0])
+        self.assertEqual(prepped, [True])
+        self.assertFalse(any("cooldown" in c for c in cancelled))
 
-    def test_do_xiake_sets_cooldown_when_fight_fails(self):
+    def test_do_xiake_retries_same_quest_without_cancel_or_reask_after_failed_fight(self):
         q = make_q()
-        q._xiake_cooldown_until = 0.0
         q._prep_xiake_combat = lambda: True
         q._recover_for_combat = lambda **kw: True
         q._char_identity = lambda: ("沈青岚", "qinglanxu")
         q.go_yuzhengong = lambda: True
         q._walk_checked = lambda steps: True
         q._walk_hostile_safe = lambda steps: True
-        q.send = lambda cmd, **kw: "崔老汉说到：帮我拿回来！"
-        q._fight_tufeitou = lambda name, uid: False
+        sent = []
+        q.send = lambda cmd, **kw: (sent.append(cmd), "崔老汉说到：帮我拿回来！")[1]
+        fights = []
+
+        def fight(name, uid):
+            fights.append(1)
+            return len(fights) >= 2
+
+        q._fight_tufeitou = fight
+        q._return_from_xiake_area = lambda: True
+        q.to_shifang = lambda: True
+        q.heal_if_injured = lambda: True
+        q.go_shifang_from_yuzhengong = lambda: True
+        q.turnin = lambda: "冲虚道长说道：「你完成了侠客任务。」奖励"
+        q.inventory = lambda: ""
         aborted = []
         q._xiake_abort = lambda reason: (aborted.append(reason), False)[1]
+        cancelled = []
+        q.cancel = lambda reason="": cancelled.append(reason)
 
-        before = wdq.time.monotonic()
-        self.assertFalse(q.do_xiake())
-        self.assertEqual(aborted, ["unable to defeat 土匪头 safely"])
-        self.assertGreaterEqual(q._xiake_cooldown_until, before + q.XIAKE_FAIL_COOLDOWN - 5.0)
+        self.assertTrue(q.do_xiake())
+        self.assertEqual(len(fights), 2)
+        self.assertEqual(sent.count("ask cui about 麻烦"), 1)
+        self.assertEqual(aborted, [])
+        self.assertEqual(cancelled, [])
+        self.assertFalse(hasattr(q, "_xiake_cooldown_until"))
 
     def test_walk_hostile_safe_recovers_when_pushed_back_to_prev_origin(self):
         q = make_q()

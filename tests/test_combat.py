@@ -1,5 +1,6 @@
 """Unit tests for common/combat.py."""
 import unittest
+from unittest.mock import patch
 
 from common.combat import (
     CombatConfig,
@@ -18,6 +19,7 @@ from common.combat import (
     detect_unconscious,
     has_wielded_weapon,
     parse_combat_qi_pct,
+    parse_qishi,
     wudang_sword_config,
 )
 
@@ -106,14 +108,14 @@ class CombatEngineTests(unittest.TestCase):
             hp_seq=[{"max_qi": 364, "eff_qi": 364, "qi": 364, "max_neili": 608, "neili": 580}],
             send_map={
                 "i": "[主兵] 竹剑(Zhu jian)",
-                "exert powerup": "你气沉丹田，运用太极神功来提升自己的战斗力。",
+                "yun powerup": "你气沉丹田，运用太极神功来提升自己的战斗力。",
             },
         )
         eng = CombatEngine(bot, wudang_sword_config(wimpy=60, jiali_cap=25))
         self.assertTrue(eng.prepare(apply_buffs=True))
         self.assertIn("wimpy 60", bot.sent)
         self.assertIn("jiali 24", bot.sent)
-        self.assertIn("exert powerup", bot.sent)
+        self.assertIn("yun powerup", bot.sent)
 
     def test_engage_uses_perform_and_recover_until_victory(self):
         bot = FakeBot(
@@ -122,7 +124,7 @@ class CombatEngineTests(unittest.TestCase):
                 {"max_qi": 400, "eff_qi": 400, "qi": 390, "max_jing": 210, "eff_jing": 210, "jing": 210, "max_neili": 608, "neili": 480},
             ],
             wait_seq=[
-                "土匪头对你刺来一剑。",
+                "土匪头对你刺来一剑。你在攻击中不断积蓄攻势。(气势：8%)",
                 "土匪头招架不住。",
                 "沈青岚的土匪头死了。",
             ],
@@ -133,7 +135,7 @@ class CombatEngineTests(unittest.TestCase):
         self.assertEqual(res.outcome, OUTCOME_VICTORY)
         self.assertIn("kill qinglanxu's tufeitou", bot.sent)
         self.assertIn("yun recover", bot.sent)
-        self.assertIn("perform sword.chan", bot.sent)
+        self.assertTrue(any(c.startswith("perform taiji-jian.") for c in bot.sent))
         self.assertGreaterEqual(res.performs_used, 1)
         self.assertGreaterEqual(res.recovers_used, 1)
 
@@ -182,6 +184,43 @@ class CombatEngineTests(unittest.TestCase):
         eng = CombatEngine(bot, wudang_sword_config())
         res = eng.engage("ghost")
         self.assertEqual(res.outcome, OUTCOME_MISSING_TARGET)
+
+
+class CombatVitalsAndQishiTests(unittest.TestCase):
+    def test_parse_qishi(self):
+        self.assertEqual(parse_qishi("你在攻击中不断积蓄攻势。(气势：8%)"), 8)
+        self.assertEqual(parse_qishi("你蓄势不足，目前只积累了4%气势。"), 4)
+        self.assertIsNone(parse_qishi("普通一剑"))
+
+    def test_prepare_retries_throttled_hpbrief_instead_of_zeroing_jiali(self):
+        bot = FakeBot(
+            hp_seq=[
+                {},
+                {"max_qi": 364, "eff_qi": 364, "qi": 364, "max_neili": 612, "neili": 1024},
+            ],
+            send_map={"i": "[主兵] 竹剑(Zhu jian)"},
+        )
+        eng = CombatEngine(bot, wudang_sword_config(wimpy=65, jiali_cap=25))
+        with patch("common.combat.time.sleep", lambda s: None):
+            eng.prepare(apply_buffs=True)
+        self.assertIn("jiali 24", bot.sent)
+        self.assertNotIn("jiali 0", bot.sent)
+        self.assertIn("yun powerup", bot.sent)
+
+    def test_perform_waits_for_qishi_and_is_not_starved_by_recover(self):
+        bot = FakeBot(
+            hp_seq=[{"max_qi": 364, "eff_qi": 364, "qi": 250, "max_jing": 210, "eff_jing": 210, "jing": 210, "max_neili": 612, "neili": 900}],
+            wait_seq=[
+                "你在攻击中不断积蓄攻势。(气势：4%)",
+                "你在攻击中不断积蓄攻势。(气势：8%)",
+                "沈青岚的土匪头死了。",
+            ],
+        )
+        eng = CombatEngine(bot, wudang_sword_config(retreat_qi_pct=0.5))
+        res = eng.engage("qinglanxu's tufeitou", char_name="沈青岚", target_name="沈青岚的土匪头")
+        self.assertEqual(res.outcome, OUTCOME_VICTORY)
+        self.assertIn("perform taiji-jian.chan", bot.sent)
+
 
 
 if __name__ == "__main__":
