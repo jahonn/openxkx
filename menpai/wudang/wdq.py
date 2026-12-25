@@ -4,7 +4,7 @@
 Usage: wdq.py loop [minutes]
 Never speaks in public channels (bot.py blocks speech commands).
 """
-import os, re, sys, time, json
+import fcntl, os, re, sys, time, json
 
 # Sect bots live in menpai/wudang/, so the repository root is two levels up.
 # Adding it to sys.path lets the script run both as "python3 -m menpai.wudang.wdq"
@@ -450,6 +450,8 @@ class Q:
                 self.mv("nd"); continue
             if r == "太子坡":
                 self.mv("nw"); continue
+            if r == "龙泉观":
+                self.mv("e"); continue
             if r == "剑河桥":
                 self.mv("w"); continue
             if r == "上十八盘":
@@ -687,6 +689,8 @@ class Q:
                     d = "e"
                 else:
                     log(f"lib maze: unknown 上十八盘 exits {es}"); return False
+            elif room == "龙泉观":
+                d = "e"
             elif room == "剑河桥":
                 d = "nw"
             elif room == "太子坡":
@@ -2493,8 +2497,29 @@ class Q:
         log(f"loop end: {self.stats}")
 
 
+def acquire_loop_lock(lock_path=None):
+    """Acquire a non-blocking exclusive lock so only one wdq loop can run."""
+    path = lock_path or os.path.join(DIR, "wdq.lock")
+    fh = open(path, "a+")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(f"{os.getpid()}\n")
+    fh.flush()
+    return fh
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "loop"
+    if cmd == "loop":
+        _lock_fh = acquire_loop_lock()
+        if _lock_fh is None:
+            log("another wdq loop already holds wdq.lock; exiting")
+            sys.exit(0)
     q = Q()
     if cmd == "loop":
         mins = float(sys.argv[2]) if len(sys.argv) > 2 else 50.0

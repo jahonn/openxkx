@@ -78,5 +78,39 @@ class WdqRouteAndMoveTests(unittest.TestCase):
         self.assertEqual(moved, ["down"])
 
 
+    def test_to_shifang_recovers_from_longquanguan(self):
+        # 龙泉观 -e-> 石阶(nd,w,se) -se-> 剑河桥 -w-> 上十八盘(e,nwu) -nwu-> 上十八盘(s,sed) -s-> 十方堂
+        looks = [
+            ("龙泉观", "east", ""),
+            ("石阶", "northdown、west 和 southeast", ""),
+            ("石阶", "northdown、west 和 southeast", ""),
+            ("剑河桥", "northwest 和 west", ""),
+            ("上十八盘", "east 和 northwestup", ""),
+            ("上十八盘", "east 和 northwestup", ""),
+            ("十方堂", "north 和 southdown", ""),
+        ]
+        moved = []
+        q = wdq.Q.__new__(wdq.Q)
+        q.look = lambda: looks.pop(0)
+        q.mv = lambda d, expect=None: (moved.append(d), True)[1]
+        self.assertTrue(q.to_shifang())
+        self.assertEqual(moved, ["e", "se", "w", "nwu"])
+
+    def test_acquire_loop_lock_blocks_second_holder(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            lp = str(pathlib.Path(td) / "wdq.lock")
+            fh1 = wdq.acquire_loop_lock(lp)
+            self.assertIsNotNone(fh1)
+            try:
+                fh2 = wdq.acquire_loop_lock(lp)
+                self.assertIsNone(fh2)
+            finally:
+                fh1.close()
+            fh3 = wdq.acquire_loop_lock(lp)
+            self.assertIsNotNone(fh3)
+            fh3.close()
+
+
 if __name__ == "__main__":
     unittest.main()

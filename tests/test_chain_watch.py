@@ -116,7 +116,11 @@ class ChainWatchTest(unittest.TestCase):
         mk(11, ["python3", "/home/ubuntu/openxkx/menpai/wudang/train_wudang.py", "martial"])
         mk(12, ["bash", "-c", "tail menpai/wudang/wdq.py"])
         mk(13, ["python3", "-m", "common.chain_watch"])
-        self.assertEqual(cw.running_bots(root), {"wdq": [10], "train": [11]})
+        mk(14, ["python3", "-u", "-m", "menpai.wudang.wdq", "loop", "180"])
+        mk(15, ["python3", "-m", "menpai.wudang.train_wudang", "martial"])
+        got = cw.running_bots(root)
+        self.assertEqual({k: sorted(v) for k, v in got.items()},
+                         {"wdq": [10, 14], "train": [11, 15]})
 
 
 if __name__ == "__main__":

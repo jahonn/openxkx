@@ -77,7 +77,9 @@ def running_bots(proc_root="/proc", exclude_pid=None):
             continue
         for kind, script in BOTS.items():
             base = os.path.basename(script)
+            mod = script[:-3].replace("/", ".") if script.endswith(".py") else script
             if any(a == script or a.endswith("/" + script) or os.path.basename(a) == base
+                   or a == mod
                    for a in args[1:]):
                 found.setdefault(kind, []).append(pid)
     return found
