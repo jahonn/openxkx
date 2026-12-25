@@ -452,5 +452,19 @@ class XiakeEndToEndTests(unittest.TestCase):
         self.assertTrue(called)
 
 
+    def test_to_shifang_delegates_from_xiake_shanlu_without_matching_north_substring(self):
+        for exits in ("northwestdown、east 和 southup", "northeast 和 east"):
+            q = make_q()
+            q.where = lambda: "山路"
+            q.look = lambda ex=exits: ("山路", ex, "")
+            called = []
+            q._return_from_xiake_area = lambda: (called.append(True), True)[1]
+            moved = []
+            q.mv = lambda d, **kw: (moved.append(d), True)[1]
+            self.assertTrue(q.to_shifang())
+            self.assertTrue(called)
+            self.assertEqual(moved, [])
+
+
 if __name__ == "__main__":
     unittest.main()

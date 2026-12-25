@@ -466,17 +466,21 @@ class Q:
             if r == "山路":
                 ex = self.look()[1]
                 sh = set(re.findall(r"[a-z]+", ex))
+                if sh == {"east", "southup", "northwestdown"} or sh == {"east", "northeast"}:
+                    if self._return_from_xiake_area():
+                        return True
+                    continue
                 if sh == {"northwestdown", "southeastup"}:
                     self.mv("nwd")  # 谷口 -> 回龙观 山路 (verified 2026-12-24)
                 elif sh == {"northeast", "southup"}:
                     self.mv("ne")  # 琼台北麓山路 -> 大阳坡 (verified 2026-12-24)
                 elif sh == {"southwestup", "north"}:
                     self.mv("n")  # 八仙观南侧山路 -> 八仙观 (verified 2026-12-24)
-                elif "southup" in ex and "north" in ex:
+                elif "southup" in sh and "north" in sh:
                     self.mv("n")
-                elif "southwestup" in ex and "northeastdown" in ex:
+                elif "southwestup" in sh and "northeastdown" in sh:
                     self.mv("ned")
-                elif "northwest" in ex and "southeast" in ex:
+                elif "northwest" in sh and "southeast" in sh:
                     self.mv("nw")
                 else:
                     log(f"unknown 山路 exits: {ex}")
