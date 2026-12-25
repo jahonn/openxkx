@@ -490,7 +490,7 @@ class Q:
                 self.mv("seu"); continue
             if r == "南天门":
                 self.mv("se"); continue
-            if r in ("竹楼", "山寨", "小树林", "草屋", "小路", "村口", "华阳岩", "隐仙岩", "蒿口", "土路", "草店", "遇真宫", "进山门", "元和观", "好汉坡", "回龙观", "磨针井"):
+            if r in ("监狱", "林中小路", "竹楼", "山寨", "小树林", "草屋", "小路", "村口", "华阳岩", "隐仙岩", "蒿口", "土路", "草店", "遇真宫", "进山门", "元和观", "好汉坡", "回龙观", "磨针井"):
                 if self._return_from_xiake_area():
                     return True
                 continue
@@ -1815,12 +1815,12 @@ class Q:
         ("e", "草店"), ("sw", "遇真宫"),
     ]
     SHANLU_TO_CAOWU = [
-        ("su", "华阳岩"), ("sw", "山路"), ("e", "村口"),
+        ("su", "华阳岩"), ("sw", "山路", "northeast"), ("e", "村口"),
         ("e", "小路"), ("e", "草屋"),
     ]
     CAOWU_TO_SHANLU = [
-        ("w", "小路"), ("w", "村口"), ("w", "山路"),
-        ("ne", "华阳岩"), ("nd", "山路"),
+        ("w", "小路"), ("w", "村口"), ("w", "山路", "northeast"),
+        ("ne", "华阳岩"), ("nd", "山路", "northwestdown"),
     ]
     XIAKE_MIN_MAX_NEILI = 150
     XIAKE_MIN_MAX_QI = 200
@@ -1987,21 +1987,28 @@ class Q:
             self.mv(d)
         return self._walk_checked([("wu", "龙虎殿"), ("nu", "十方堂")])
 
-    def _mv_hostile_safe(self, direction, expect, max_attempts=6):
+    def _mv_hostile_safe(self, direction, expect, max_attempts=6, expect_exit=None):
         """Move one step through rooms where weak road 土匪 may ambush or block."""
+        def _matched(room, ex):
+            if expect is not None and (not room or expect not in room):
+                return False
+            if expect_exit and (not ex or expect_exit not in ex):
+                return False
+            return True
+
         for attempt in range(max_attempts):
             out = self.send(direction, wait=3.0)
             if "没有出路" in out or "没有掌门的同意" in out:
-                room, _, _ = self.look()
-                if expect is None or (room and expect in room):
+                room, ex, _ = self.look()
+                if _matched(room, ex):
                     return True
                 log(f"hostile_mv {direction}: blocked ({clean(out).strip()[:60]}) at {room}")
                 return False
-            room, _, tail = parse_room(out)
+            room, ex, tail = parse_room(out)
             if room:
                 self.room = room
                 self.tail = tail
-                if expect is None or expect in room:
+                if _matched(room, ex):
                     return True
             if self.COMBAT_BLOCK_RE.search(out):
                 if "拦住你" in out or "把路一挡" in out:
@@ -2040,16 +2047,21 @@ class Q:
             if self.BUSY_MOVE_RE.search(out):
                 time.sleep(1.5)
                 continue
-            room, _, _ = self.look()
-            if expect is None or (room and expect in room):
+            room, ex, _ = self.look()
+            if _matched(room, ex):
                 return True
             time.sleep(0.8)
         log(f"hostile_mv {direction}: failed to reach {expect} (at {self.room})")
         return False
 
     def _walk_hostile_safe(self, steps):
-        for d, expect in steps:
-            if not self._mv_hostile_safe(d, expect):
+        for step in steps:
+            if len(step) == 3:
+                d, expect, expect_exit = step
+            else:
+                d, expect = step
+                expect_exit = None
+            if not self._mv_hostile_safe(d, expect, expect_exit=expect_exit):
                 return False
         return True
 
@@ -2149,6 +2161,32 @@ class Q:
         self._ensure_xiake_weapon()
         return True
 
+    def _escape_jail(self):
+        """Escape the bandit 监狱 (north cell -> s -> south cell -> bribe 狱卒 10 silver -> s -> 山寨)."""
+        for _ in range(6):
+            r, ex, tail = self.look()
+            if r != "监狱":
+                return True
+            ex_str = ex or ""
+            if "狱卒" not in (tail or ""):
+                if "south" in ex_str:
+                    self.mv("s")
+                    continue
+                log("jail: stuck in 监狱 without 狱卒 or south exit")
+                return False
+            if "south" in ex_str:
+                self.mv("s")
+                continue
+            out = self.send("give 10 silver to yu zu", wait=3.0, quiet=0.6)
+            if any(k in out for k in ("你没有那么多", "你身上没有", "哪有这东西", "没有这样东西")):
+                log("jail: insufficient silver (<10) to bribe 狱卒; cannot auto-escape")
+                return False
+            if any(k in out for k in ("打开", "小门", "给狱卒", "十两白银")):
+                log("jail: bribed 狱卒 10 silver, exiting south to 山寨")
+                self.mv("s")
+                continue
+        return self.where() != "监狱"
+
     def _retreat_from_zhulou(self):
         """Leave 竹楼 -> 山寨 -> 山路(山寨口) safely."""
         for _ in range(8):
@@ -2157,6 +2195,13 @@ class Q:
                 return True
             if r == "太极真意阁":
                 return False
+            if r == "监狱":
+                if not self._escape_jail():
+                    return False
+                continue
+            if r == "林中小路":
+                self._mv_hostile_safe("wd", "山寨", max_attempts=4)
+                continue
             if r == "竹楼":
                 self.send("halt", wait=1.5)
                 self._mv_hostile_safe("n", "山寨", max_attempts=4)
@@ -2314,6 +2359,12 @@ class Q:
             r, ex, _ = self.look()
             if r == "十方堂":
                 return True
+            if r == "监狱":
+                if not self._escape_jail():
+                    return False
+                continue
+            if r == "林中小路":
+                self._mv_hostile_safe("wd", "山寨"); continue
             if r == "竹楼":
                 self._retreat_from_zhulou(); continue
             if r == "小树林":

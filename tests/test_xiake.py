@@ -399,5 +399,58 @@ class XiakeEndToEndTests(unittest.TestCase):
         self.assertGreaterEqual(len(retreats), 2)
 
 
+    def test_escape_jail_bribes_yuzu_and_exits_to_shanzhai(self):
+        q = make_q()
+        looks = iter([
+            ("监狱", "south", ""),
+            ("监狱", "north", "    狱卒(Yu zu)\n"),
+            ("山寨", "west、eastup、south 和 out", ""),
+        ])
+        q.look = lambda: next(looks, ("山寨", "west", ""))
+        moves = []
+        sent = []
+        q.mv = lambda d, **kw: (moves.append(d), True)[1]
+        q.send = lambda cmd, **kw: (
+            sent.append(cmd),
+            "狱卒左右张望了一下，偷偷替你打开通往南边的小门。\n你拿出十两白银(Silver)给狱卒。",
+        )[1]
+        self.assertTrue(q._escape_jail())
+        self.assertEqual(sent, ["give 10 silver to yu zu"])
+        self.assertEqual(moves, ["s", "s"])
+
+    def test_escape_jail_fails_cleanly_when_insufficient_silver(self):
+        q = make_q()
+        q.look = lambda: ("监狱", "north", "    狱卒(Yu zu)\n")
+        sent = []
+        q.send = lambda cmd, **kw: (sent.append(cmd), "你身上没有那么多白银。")[1]
+        self.assertFalse(q._escape_jail())
+        self.assertEqual(sent, ["give 10 silver to yu zu"])
+
+    def test_mv_hostile_safe_rejects_wrong_shanlu_by_expect_exit(self):
+        q = make_q()
+        # Simulate wimpy fleeing from 华阳岩 into 山路(山寨口) which has northwestdown/southup/east
+        # instead of 山路(村口) which has northeast/east.
+        wrong_shanlu = (
+            "山路 - \n"
+            "    华阳岩北麓山路渐缓。\n"
+            "    这里明显的方向有 east、southup 和 northwestdown。\n"
+        )
+        replies = iter([
+            wrong_shanlu,
+            "这个方向没有出路。\n",
+        ])
+        q.send = lambda cmd, **kw: next(replies, "这个方向没有出路。\n")
+        q.look = lambda: ("山路", "east、southup 和 northwestdown", "")
+        self.assertFalse(q._mv_hostile_safe("sw", "山路", max_attempts=3, expect_exit="northeast"))
+
+    def test_to_shifang_delegates_from_jail(self):
+        q = make_q()
+        q.where = lambda: "监狱"
+        called = []
+        q._return_from_xiake_area = lambda: (called.append(True), True)[1]
+        self.assertTrue(q.to_shifang())
+        self.assertTrue(called)
+
+
 if __name__ == "__main__":
     unittest.main()
