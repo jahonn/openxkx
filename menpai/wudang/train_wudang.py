@@ -591,9 +591,9 @@ def main():
             skill_names = [s.strip() for s in sys.argv[3].split(",") if s.strip()]
         else:
             skill_names = [
-                "taiji-jian", "parry", "tiyunzong", "dodge",
+                "parry", "dodge", "tiyunzong",
                 "sword", "taiji-shengong", "force",
-                "cuff", "taiji-quan",
+                "cuff", "taiji-quan", "taiji-jian",
             ]
         do_learn_skills(bot, [(s, tgt) for s in skill_names])
     elif mode == "all":
