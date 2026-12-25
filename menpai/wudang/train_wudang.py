@@ -587,12 +587,15 @@ def main():
         do_learn_skills(bot, [("taoism", t_tao), ("literate", t_lit)])
     elif mode == "martial":
         tgt = int(sys.argv[2]) if len(sys.argv) > 2 else 20
-        do_learn_skills(bot, [
-            ("force", tgt), ("taiji-shengong", tgt),
-            ("dodge", tgt), ("tiyunzong", tgt),
-            ("parry", tgt), ("sword", tgt), ("cuff", tgt),
-            ("taiji-quan", tgt), ("taiji-jian", tgt),
-        ])
+        if len(sys.argv) > 3 and sys.argv[3].strip():
+            skill_names = [s.strip() for s in sys.argv[3].split(",") if s.strip()]
+        else:
+            skill_names = [
+                "taiji-jian", "parry", "tiyunzong", "dodge",
+                "sword", "taiji-shengong", "force",
+                "cuff", "taiji-quan",
+            ]
+        do_learn_skills(bot, [(s, tgt) for s in skill_names])
     elif mode == "all":
         tgt_nl = int(sys.argv[2]) if len(sys.argv) > 2 else 100
         t_tao = int(sys.argv[3]) if len(sys.argv) > 3 else 60
