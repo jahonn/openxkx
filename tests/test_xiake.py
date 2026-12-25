@@ -119,7 +119,7 @@ class XiakeTargetAndPrepTests(unittest.TestCase):
         q.inventory = lambda: "│            青锋剑  (+60) [主兵]            [护腿] -- │"
         self.assertTrue(q._prep_xiake_combat())
         self.assertIn("wimpy 65", sent)
-        self.assertIn("jiali 0", sent)
+        self.assertTrue(any(c.startswith("jiali ") for c in sent), sent)
         self.assertNotIn("wield sword", sent)
 
     def test_prep_wields_sword_or_fetches_backup_from_wuqishi(self):
@@ -141,8 +141,10 @@ class XiakeCombatTests(unittest.TestCase):
     def test_hit_and_run_retreat_then_kill_and_loot(self):
         # Round 1: qi drops below 50% -> tactical retreat -> recover -> Round 2: kill & loot
         hp_seq = [
-            {"max_qi": 450, "eff_qi": 450, "qi": 180, "max_neili": 600, "neili": 500},
-            {"max_qi": 450, "eff_qi": 450, "qi": 400, "max_neili": 600, "neili": 550},
+            {"max_qi": 450, "eff_qi": 450, "qi": 450, "max_neili": 600, "neili": 550},  # pre-round 1 prepare
+            {"max_qi": 450, "eff_qi": 450, "qi": 180, "max_neili": 600, "neili": 500},  # round 1 mid-fight low qi -> retreat
+            {"max_qi": 450, "eff_qi": 450, "qi": 450, "max_neili": 600, "neili": 550},  # pre-round 2 prepare
+            {"max_qi": 450, "eff_qi": 450, "qi": 400, "max_neili": 600, "neili": 550},  # round 2 victory
         ]
         wait_seq = [
             "你一招「三环套月」刺向测试道童的土匪头！\n路人甲的土匪头死了。\n",  # other player's kill: must NOT trigger win
@@ -465,6 +467,31 @@ class XiakeEndToEndTests(unittest.TestCase):
             self.assertTrue(called)
             self.assertEqual(moved, [])
 
+
+    def test_fight_engages_1v1_when_stacked_bosses_are_non_aggro(self):
+        wait_seq = [
+            "你消灭了武当山周围无恶不作的土匪，附近地村民都非常感激！\n测试道童的土匪头死了。\n",
+        ]
+        bot = FakeBot(wait_seq=wait_seq)
+        q = make_q(bot)
+        q.room = "山路"
+        sent = []
+        q.send = lambda cmd, **kw: (
+            sent.append(cmd),
+            "你从土匪头的尸体身上搜出一双银镯子。" if cmd == "get zhuozi from corpse" else "",
+        )[1]
+        q.where = lambda: q.room
+        q._recover_for_combat = lambda **kw: True
+        q._walk_hostile_safe = lambda steps: (
+            setattr(q, "room", "竹楼"),
+            setattr(q, "tail", "    四位测试道童的土匪头(Testuser's tufeitou)\n"),
+            True,
+        )[2]
+        q._retreat_from_zhulou = lambda: (setattr(q, "room", "山路"), True)[1]
+
+        self.assertTrue(q._fight_tufeitou("测试道童", "testuser", max_rounds=2))
+        self.assertIn("kill testuser's tufeitou", sent)
+        self.assertIn("exert powerup", sent)
 
 if __name__ == "__main__":
     unittest.main()

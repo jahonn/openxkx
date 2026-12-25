@@ -14,6 +14,17 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from base.bot import Bot, ANSI_RE
+from common.combat import (
+    CombatEngine,
+    OUTCOME_MISSING_TARGET,
+    OUTCOME_MULTI_AGGRO,
+    OUTCOME_RETREAT,
+    OUTCOME_UNCONSCIOUS,
+    OUTCOME_VICTORY,
+    count_aggro_lines,
+    has_wielded_weapon,
+    wudang_sword_config,
+)
 from menpai.wudang import wudang_quests as wq
 from common import fullme
 
@@ -2069,88 +2080,55 @@ class Q:
                 return False
         return True
 
+    def _combat_engine(self):
+        """Return a reusable CombatEngine bound to this bot (lazy for test doubles)."""
+        eng = getattr(self, "_combat", None)
+        if eng is None or eng.bot is not self.bot or eng._send != self.send:
+            eng = CombatEngine(
+                self.bot,
+                wudang_sword_config(
+                    wimpy=self.XIAKE_WIMPY,
+                    jiali_cap=25,
+                    retreat_qi_pct=self.XIAKE_RETREAT_QI_PCT,
+                    retreat_eff_qi_pct=self.XIAKE_RETREAT_EFF_PCT,
+                    retreat_neili=80,
+                ),
+                send_fn=self.send,
+                log_fn=log,
+            )
+            self._combat = eng
+        return eng
+
     def _recover_for_combat(self, min_qi_pct=0.90, min_neili_pct=0.75, max_rounds=16):
         """Heal wounds, restore qi/jing, and dazuo back up in a safe room."""
-        for _ in range(max_rounds):
-            st = self.bot.hpbrief()
-            if not st:
-                self.bot.ensure_online()
-                continue
-            mq = st.get("max_qi", 0)
-            eq = st.get("eff_qi", mq)
-            qi = st.get("qi", mq)
-            mj = st.get("max_jing", 0)
-            ej = st.get("eff_jing", mj)
-            jing = st.get("jing", mj)
-            mnl = st.get("max_neili", 0)
-            nl = st.get("neili", 0)
-            if mq <= 0:
-                continue
-            if eq < mq * 0.90 and nl >= 50:
-                out = self.send("yun heal", wait=8.0, quiet=1.5)
-                if "战斗中" in out:
-                    return False
-                continue
-            if qi < eq * min_qi_pct and nl >= 30:
-                self.send("yun recover", wait=2.5, quiet=0.5)
-                continue
-            if ej > 0 and jing < ej * 0.85 and nl >= 30:
-                self.send("yun regenerate", wait=2.5, quiet=0.5)
-                continue
-            if mnl > 0 and nl < mnl * min_neili_pct:
-                amt = min(qi - 25, max(10, mnl - nl + 30), 150)
-                if amt >= 10:
-                    out = self.send(
-                        f"dazuo {amt}",
-                        wait=25.0,
-                        quiet=1.0,
-                        until=r"运功完毕|站了起来|你的气不足|战斗中|正在战斗",
-                    )
-                    if "战斗中" in out or "正在战斗" in out:
-                        return False
-                    self.send("yun recover", wait=2.5, quiet=0.5)
-                    continue
-            if qi >= mq * min_qi_pct and eq >= mq * 0.85 and (mnl == 0 or nl >= mnl * min_neili_pct):
-                return True
-            time.sleep(1.5)
-        st = self.bot.hpbrief()
-        mq = st.get("max_qi", 0)
-        mnl = st.get("max_neili", 0)
-        return bool(
-            mq > 0
-            and st.get("qi", 0) >= mq * 0.75
-            and st.get("eff_qi", 0) >= mq * 0.75
-            and (mnl == 0 or st.get("neili", 0) >= min(mnl * 0.50, 150))
+        return self._combat_engine().recover(
+            min_qi_pct=min_qi_pct,
+            min_neili_pct=min_neili_pct,
+            max_rounds=max_rounds,
         )
 
     @staticmethod
     def _has_wielded_weapon(inv):
-        if not inv or "[主兵] --" in inv:
+        return has_wielded_weapon(inv)
+
+    def _fetch_backup_sword(self):
+        """Fetch a free 竹剑 from 武当 武器室 when at 十方堂."""
+        if self.where() != "十方堂":
             return False
-        if "主兵" not in inv:
+        log("xiake: no weapon wielded; fetching backup sword from 武器室")
+        if self._walk_checked(self.SAFE_CHANT_PLACES["武器室"]):
+            self.send("get zhujian", wait=2.0)
+            self.send("wield zhujian", wait=2.0)
+            self.to_shifang()
             return True
-        line = inv.split("主兵", 1)[0].splitlines()[-1]
-        return "--" not in line
+        return False
 
     def _ensure_xiake_weapon(self):
         """Ensure a sword is wielded; if broken/missing, fetch a free 竹剑 from 武器室."""
-        inv = self.inventory()
-        if self._has_wielded_weapon(inv):
-            return True
-        for cmd in ("wield sword", "wield jian", "wield zhujian"):
-            out = self.send(cmd, wait=2.0)
-            if "装备" in out or "抽出一" in out or "握在手中" in out:
-                return True
-        if self._has_wielded_weapon(self.inventory()):
-            return True
-        # Sword likely broke in combat; fetch a backup 竹剑 from 武当 武器室 if at 十方堂.
-        if self.where() == "十方堂":
-            log("xiake: no weapon wielded; fetching backup sword from 武器室")
-            if self._walk_checked(self.SAFE_CHANT_PLACES["武器室"]):
-                self.send("get zhujian", wait=2.0)
-                self.send("wield zhujian", wait=2.0)
-                self.to_shifang()
-        return self._has_wielded_weapon(self.inventory())
+        return self._combat_engine().ensure_weapon(
+            inventory_fn=self.inventory,
+            fallback_fn=self._fetch_backup_sword,
+        )
 
     def _prep_xiake_combat(self):
         """Verify combat readiness and configure wimpy / jiali / weapon."""
@@ -2160,9 +2138,13 @@ class Q:
         if mnl < self.XIAKE_MIN_MAX_NEILI or mq < self.XIAKE_MIN_MAX_QI:
             log(f"xiake: stats below combat floor (max_neili={mnl}, max_qi={mq})")
             return False
-        self.send(f"wimpy {self.XIAKE_WIMPY}", wait=2.0)
-        self.send("jiali 0", wait=2.0)
-        self._ensure_xiake_weapon()
+        # Pre-combat buffs (exert powerup) are applied right before entering 竹楼
+        # at 山路 so the buff duration is not wasted on the walk to 草屋.
+        self._combat_engine().prepare(
+            apply_buffs=False,
+            inventory_fn=self.inventory,
+            weapon_fallback_fn=self._fetch_backup_sword,
+        )
         return True
 
     def _escape_jail(self):
@@ -2236,8 +2218,11 @@ class Q:
         return False
 
     def _fight_tufeitou(self, name, uid, max_rounds=12, max_seconds=480):
-        """Hit-and-run combat against our 土匪头 in 竹楼 with retreat & recovery."""
+        """Hit-and-run combat against our 土匪头 in 竹楼 via CombatEngine."""
         deadline = time.monotonic() + max_seconds
+        engine = self._combat_engine()
+        target_label = f"{name}的土匪头" if name else "土匪头"
+
         for rnd in range(1, max_rounds + 1):
             if time.monotonic() >= deadline:
                 log("xiake: combat time budget exhausted")
@@ -2249,6 +2234,8 @@ class Q:
             if not self._recover_for_combat():
                 log("xiake: unable to recover safely before combat round")
                 return False
+            # Refresh jiali (exert heal resets jiali to 0) and apply pre-combat exert powerup (0 busy)
+            engine.prepare(apply_buffs=True, check_weapon=False)
             if not self._walk_hostile_safe([("e", "山寨"), ("s", "竹楼")]):
                 log("xiake: failed to enter 竹楼")
                 self._retreat_from_zhulou()
@@ -2263,11 +2250,14 @@ class Q:
                 self._retreat_from_zhulou()
                 continue
             boss_count = self._count_my_tufeitou(tail, name, uid)
-            aggro_on_entry = any(k in tail for k in ("想杀死你", "打了起来", "看招"))
-            if boss_count >= 3 or (boss_count >= 2 and aggro_on_entry):
+            aggro_count = count_aggro_lines(tail)
+            aggro_on_entry = aggro_count > 0 or any(k in tail for k in ("想杀死你", "打了起来", "看招"))
+            # Non-aggro stacked bosses (attitude=heroism) do NOT assist each other when we
+            # target a single one; only abort on entry when multiple bosses actually aggro us.
+            if boss_count >= 2 and (aggro_count >= 2 or (boss_count >= 3 and aggro_on_entry)):
                 log(
                     f"xiake: 竹楼 stacked with {boss_count} own 土匪头 "
-                    f"(aggro={aggro_on_entry}); retreating safely before being surrounded"
+                    f"(aggro_count={aggro_count}, aggro={aggro_on_entry}); retreating safely before being surrounded"
                 )
                 self._retreat_from_zhulou()
                 return False
@@ -2279,80 +2269,45 @@ class Q:
                 log("xiake: target 土匪头 not found in 竹楼")
                 self._retreat_from_zhulou()
                 return False
-            log(f"xiake: round {rnd}/{max_rounds} attacking {target}")
-            out = self.send(f"kill {target}", wait=2.5, quiet=0.5)
-            if "这里没有这个人" in out:
+            log(f"xiake: round {rnd}/{max_rounds} attacking {target} (room_bosses={boss_count})")
+
+            def _verify_zhulou():
+                r2, _, t2 = self.look()
+                if r2 == "太极真意阁":
+                    return OUTCOME_UNCONSCIOUS
+                if r2 != "竹楼":
+                    return OUTCOME_RETREAT
+                if not self._parse_my_tufeitou(t2, name, uid):
+                    return OUTCOME_VICTORY
+                return None
+
+            res = engine.engage(
+                target,
+                char_name=name,
+                target_name=target_label,
+                on_retreat=self._retreat_from_zhulou,
+                verify_fn=_verify_zhulou,
+                retreat_room_hints=("山寨 -",),
+                max_seconds=min(45.0, max(5.0, deadline - time.monotonic())),
+            )
+            if res.outcome == OUTCOME_VICTORY:
+                log(f"xiake: 土匪头 defeated! (performs={res.performs_used}, recovers={res.recovers_used})")
+                got = self._loot_yin_zhuozi()
+                self._retreat_from_zhulou()
+                return got
+            if res.outcome == OUTCOME_MISSING_TARGET:
                 if self._loot_yin_zhuozi():
                     self._retreat_from_zhulou()
                     return True
                 self._retreat_from_zhulou()
                 return False
-            round_end = min(deadline, time.monotonic() + 45.0)
-            while time.monotonic() < round_end:
-                chunk = self.bot.wait_output(1.0, quiet=0.3)
-                combined = out + "\n" + chunk
-                out = ""
-                killed_mine = (
-                    "你消灭了武当山周围" in combined
-                    or (name and f"{name}的土匪头死了" in combined)
-                    or (not name and "土匪头死了" in combined)
-                )
-                if killed_mine:
-                    log("xiake: 土匪头 defeated!")
-                    got = self._loot_yin_zhuozi()
-                    self.send("yun recover", wait=2.0, quiet=0.4)
-                    self._retreat_from_zhulou()
-                    return got
-                if any(k in combined for k in ("太极真意阁", "眼前一黑", "濒临昏迷")):
-                    log("xiake: single-hit/burst KO -> rescued to 太极真意阁; aborting this attempt")
-                    if hasattr(self.bot, "is_unconscious") and self.bot.is_unconscious():
-                        self.bot.wait_until_awake()
-                    return False
-                if combined.count("想杀死你") >= 2:
-                    log(f"xiake: round {rnd} surrounded by multiple attackers; retreating and aborting")
-                    self._retreat_from_zhulou()
-                    return False
-                if any(k in combined for k in ("你逃跑失败", "看来该找机会逃跑了", "山寨 -")):
-                    log(f"xiake: round {rnd} fleeing to 山路 (wimpy/escape trigger)")
-                    self._retreat_from_zhulou()
-                    break
-                # Fast check on combat-line damage to our character before next enemy hit
-                if name:
-                    hit_pcts = re.findall(rf"『{re.escape(name)}\([^』]*气血:(\d+)%/", combined)
-                    if hit_pcts and int(hit_pcts[-1]) <= int(self.XIAKE_RETREAT_QI_PCT * 100):
-                        log(f"xiake: round {rnd} heavy hit left {hit_pcts[-1]}% qi; retreating to 山路")
-                        self._retreat_from_zhulou()
-                        break
-                st = self.bot.hpbrief()
-                mq = st.get("max_qi", 0)
-                eq = st.get("eff_qi", mq)
-                qi = st.get("qi", mq)
-                nl = st.get("neili", 0)
-                if mq > 0 and (
-                    qi < mq * self.XIAKE_RETREAT_QI_PCT
-                    or eq < mq * self.XIAKE_RETREAT_EFF_PCT
-                    or nl < 80
-                ):
-                    log(f"xiake: round {rnd} tactical retreat (qi={qi}/{mq} eff={eq} nl={nl})")
-                    self._retreat_from_zhulou()
-                    break
-                if mq > 0 and qi < eq * 0.85 and nl >= 40:
-                    self.send("yun recover", wait=1.5, quiet=0.3)
-                # Check if fight quietly ended (e.g. target died or we already left)
-                if not chunk.strip():
-                    r2, _, t2 = self.look()
-                    if r2 == "太极真意阁":
-                        log("xiake: at 太极真意阁; aborting combat")
-                        return False
-                    if r2 != "竹楼":
-                        self._retreat_from_zhulou()
-                        break
-                    if not self._parse_my_tufeitou(t2, name, uid):
-                        got = self._loot_yin_zhuozi()
-                        self._retreat_from_zhulou()
-                        return got
-            else:
-                self._retreat_from_zhulou()
+            if res.outcome == OUTCOME_UNCONSCIOUS:
+                log("xiake: single-hit/burst KO -> rescued to 太极真意阁; aborting this attempt")
+                return False
+            if res.outcome == OUTCOME_MULTI_AGGRO:
+                log(f"xiake: round {rnd} surrounded by multiple attackers; retreating and aborting")
+                return False
+            log(f"xiake: round {rnd} {res.outcome} ({res.reason}); regrouping at 山路")
         log("xiake: max combat rounds reached without killing 土匪头")
         self._retreat_from_zhulou()
         return False
