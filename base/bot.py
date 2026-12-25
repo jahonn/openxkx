@@ -239,6 +239,37 @@ class Bot:
             return ""
         return before + "\n>"
 
+    UNCONSCIOUS_RE = re.compile(r"眼前一黑|濒临昏迷|送入「太极真意阁」|昏倒在地|陷入昏迷|你现在正昏迷")
+    AWAKE_RE = re.compile(
+        r"内力缓缓聚拢|伤势已大为好转|慢慢醒了过来|清醒了过来|苏醒过来|睁开眼睛|你慢慢睁开双眼"
+        r"|太极真意阁 -|这里(?:明显的|唯一的)?(?:出口|方向)有"
+    )
+
+    def is_unconscious(self, text=None):
+        """True if recent log text shows unconsciousness/rescue with no subsequent wake-up."""
+        src = self._since_last_connect() if text is None else (text or "")
+        last_ko = None
+        for m in self.UNCONSCIOUS_RE.finditer(src):
+            last_ko = m
+        if not last_ko:
+            return False
+        after = src[last_ko.end():]
+        return not bool(self.AWAKE_RE.search(after))
+
+    def wait_until_awake(self, maxwait=90.0):
+        """Wait for an unconscious/rescued character to wake up without restarting mud.py."""
+        self.note("character unconscious/rescued; waiting to wake instead of restarting daemon")
+        deadline = time.monotonic() + maxwait
+        while time.monotonic() < deadline:
+            self.pull()
+            if not self.is_unconscious():
+                if self.probe_alive():
+                    self.note("character woke up; link alive")
+                    self._last_tick = time.time()
+                    return True
+            time.sleep(3.0)
+        return self.probe_alive()
+
     def probe_alive(self):
         self._last_probe_out = ""
         try:
@@ -273,9 +304,17 @@ class Bot:
         if (self.auto_reconnect and not secret and not self.disconnected
                 and not getattr(self, "asleep", False)
                 and not self._server_text(out) and not SPEECH_RE.match(cmd)):
+            # Unconscious / sect-rescued characters get silent replies to look/hpbrief
+            # for ~60s; wait for wake-up instead of declaring link dead and restarting mud.py.
+            if self.is_unconscious():
+                if self.wait_until_awake():
+                    self.disconnected = False
+                else:
+                    self.note("no reply to %r after unconscious wait; link dead" % cmd)
+                    self.disconnected = True
             # Link may be half-open (daemon still thinks it is connected, e.g. after
             # the host was suspended): probe with a harmless command.
-            if not self.probe_alive():
+            elif not self.probe_alive():
                 self.note("no reply to %r and probe failed; link dead" % cmd)
                 self.disconnected = True
             else:
@@ -363,6 +402,11 @@ class Bot:
                 w = self.wait_output(40.0, until="醒来", quiet=5.0)
                 if self._server_text(w) or self.probe_alive():
                     self.note("reconnect: was asleep, link alive; skip login")
+                    self.pull(); self.disconnected = False; self._last_tick = time.time()
+                    return True
+            if self.is_unconscious():
+                if self.wait_until_awake():
+                    self.note("reconnect: was unconscious, link alive; skip restart")
                     self.pull(); self.disconnected = False; self._last_tick = time.time()
                     return True
             if not force:

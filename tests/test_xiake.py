@@ -25,9 +25,9 @@ class FakeBot:
         if len(self.hpbrief_seq) > 1:
             return self.hpbrief_seq.pop(0)
         return self.hpbrief_seq[0] if self.hpbrief_seq else {
-            "exp": 68660, "pot": 3707, "max_neili": 1200, "neili": 1200,
+            "exp": 68660, "pot": 3707, "max_neili": 605, "neili": 605,
             "max_jingli": 200, "jingli": 200,
-            "max_qi": 1200, "eff_qi": 1200, "qi": 1200,
+            "max_qi": 364, "eff_qi": 364, "qi": 364,
             "max_jing": 210, "eff_jing": 210, "jing": 210,
         }
 
@@ -86,15 +86,19 @@ class XiakeTargetAndPrepTests(unittest.TestCase):
         other_only = "    三位路人甲的土匪头(Otheruser's tufeitou)\n"
         self.assertIsNone(wdq.Q._parse_my_tufeitou(other_only, "测试道童", "testuser"))
 
-    def test_prep_rejects_weak_character(self):
-        for stats in (
-            {"max_neili": 80, "neili": 80, "max_qi": 150, "eff_qi": 150, "qi": 150},
-            {"max_neili": 605, "neili": 605, "max_qi": 364, "eff_qi": 347, "qi": 347},
-        ):
-            weak_bot = FakeBot(hpbrief_seq=[stats])
-            q = make_q(weak_bot)
-            self.assertFalse(q._prep_xiake_combat())
-            self.assertEqual(weak_bot.sent, [])
+    def test_prep_rejects_weak_character_but_allows_605_364(self):
+        weak_bot = FakeBot(hpbrief_seq=[{"max_neili": 80, "neili": 80, "max_qi": 150, "eff_qi": 150, "qi": 150}])
+        q = make_q(weak_bot)
+        self.assertFalse(q._prep_xiake_combat())
+        self.assertEqual(weak_bot.sent, [])
+
+        ok_bot = FakeBot(hpbrief_seq=[{"max_neili": 605, "neili": 605, "max_qi": 364, "eff_qi": 364, "qi": 364}])
+        q2 = make_q(ok_bot)
+        sent = []
+        q2.send = lambda cmd, **kw: (sent.append(cmd), "")[1]
+        q2.inventory = lambda: "│            青锋剑  (+60) [主兵]            [护腿] -- │"
+        self.assertTrue(q2._prep_xiake_combat())
+        self.assertIn("wimpy 65", sent)
 
     def test_prep_sets_wimpy_and_jiali(self):
         bot = FakeBot()
@@ -103,18 +107,23 @@ class XiakeTargetAndPrepTests(unittest.TestCase):
         q.send = lambda cmd, **kw: (sent.append(cmd), "")[1]
         q.inventory = lambda: "│            青锋剑  (+60) [主兵]            [护腿] -- │"
         self.assertTrue(q._prep_xiake_combat())
-        self.assertIn("wimpy 45", sent)
+        self.assertIn("wimpy 65", sent)
         self.assertIn("jiali 0", sent)
         self.assertNotIn("wield sword", sent)
 
-    def test_prep_wields_sword_when_empty_hand(self):
+    def test_prep_wields_sword_or_fetches_backup_from_wuqishi(self):
         bot = FakeBot()
         q = make_q(bot)
         sent = []
         q.send = lambda cmd, **kw: (sent.append(cmd), "")[1]
         q.inventory = lambda: "│                       -- [主兵]            [护腿] -- │"
+        q.where = lambda: "十方堂"
+        q._walk_checked = lambda steps: True
+        q.to_shifang = lambda: True
         self.assertTrue(q._prep_xiake_combat())
         self.assertIn("wield sword", sent)
+        self.assertIn("get zhujian", sent)
+        self.assertIn("wield zhujian", sent)
 
 
 class XiakeCombatTests(unittest.TestCase):
@@ -196,6 +205,48 @@ class XiakeCombatTests(unittest.TestCase):
         with patch("time.sleep"):
             self.assertTrue(q._mv_hostile_safe("sw", "山路"))
         self.assertEqual(sent, ["sw", "kill tufei", "sw"])
+
+
+    def test_heavy_hit_half_qi_retreats_and_reengages(self):
+        # First hit drops qi to 49%/95% (like 12:58 冰河开冻 174 dmg) -> retreat immediately -> Round 2 kills
+        wait_seq = [
+            "( 你似乎十分疲惫，看来需要好好休息了。)『测试道童(damage:+174 气血:49%/95%)』\n",
+            "你消灭了武当山周围无恶不作的土匪，附近地村民都非常感激！\n测试道童的土匪头死了。\n",
+        ]
+        bot = FakeBot(wait_seq=wait_seq)
+        q = make_q(bot)
+        q.room = "山路"
+        sent = []
+        retreats = []
+
+        def fake_send(cmd, **kw):
+            sent.append(cmd)
+            if cmd == "get zhuozi from corpse":
+                return "你从土匪头的尸体身上搜出一双银镯子。"
+            return ""
+
+        q.send = fake_send
+        q.where = lambda: q.room
+        q._recover_for_combat = lambda **kw: True
+        q._walk_hostile_safe = lambda steps: (setattr(q, "room", "竹楼"), True)[1]
+        q._retreat_from_zhulou = lambda: (retreats.append(True), setattr(q, "room", "山路"), True)[1]
+        q.look = lambda: ("竹楼", "north", "    测试道童的土匪头(Testuser's tufeitou)\n")
+
+        self.assertTrue(q._fight_tufeitou("测试道童", "testuser", max_rounds=4))
+        self.assertEqual(sent.count("kill testuser's tufeitou"), 2)
+        self.assertGreaterEqual(len(retreats), 2)
+
+    def test_has_hostile_npc_ignores_corpse(self):
+        corpse_look = (
+            "华阳岩 -\n    这里明显的方向有 northdown 和 southwest。\n"
+            "    土匪的尸体(Corpse)\n"
+        )
+        alive_look = (
+            "华阳岩 -\n    这里明显的方向有 northdown 和 southwest。\n"
+            "    土匪(Tufei)\n"
+        )
+        self.assertFalse(wdq.has_hostile_npc(corpse_look))
+        self.assertTrue(wdq.has_hostile_npc(alive_look))
 
 
 class XiakeEndToEndTests(unittest.TestCase):

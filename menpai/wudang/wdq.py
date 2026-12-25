@@ -226,7 +226,7 @@ def has_hostile_npc(look_text):
         body = text[m.end():]
         for line in body.splitlines():
             s = line.strip()
-            if not s or s.startswith("【"):
+            if not s or s.startswith("【") or "尸体" in s or "(Corpse)" in s:
                 continue
             if HOSTILE_NPC_RE.search(s):
                 return True
@@ -234,7 +234,7 @@ def has_hostile_npc(look_text):
     # Fallback when exits line is missing: require an entity ID in parens.
     for line in text.splitlines():
         s = line.strip()
-        if not s or s.startswith("【"):
+        if not s or s.startswith("【") or "尸体" in s or "(Corpse)" in s:
             continue
         if "(" in s and ")" in s and HOSTILE_NPC_RE.search(s):
             return True
@@ -1822,11 +1822,11 @@ class Q:
         ("w", "小路"), ("w", "村口"), ("w", "山路"),
         ("ne", "华阳岩"), ("nd", "山路"),
     ]
-    # Live combat telemetry (2026-12-25): 竹楼 土匪头 lands 174-376 single-hit bursts
-    # (大皈依光明势/天山雪崩), causing 7/7 1-2 hit KOs at max_qi=364, max_neili=605 before
-    # wimpy 45 can trigger (and unconsciousness causes false link-dead daemon restarts).
-    XIAKE_MIN_MAX_NEILI = 1000
-    XIAKE_MIN_MAX_QI = 1000
+    XIAKE_MIN_MAX_NEILI = 150
+    XIAKE_MIN_MAX_QI = 200
+    XIAKE_WIMPY = 65
+    XIAKE_RETREAT_QI_PCT = 0.65
+    XIAKE_RETREAT_EFF_PCT = 0.70
     COMBAT_BLOCK_RE = re.compile(r"逃跑失败|拦住你|把路一挡|正在战斗|战斗中|忙着呢")
 
     def _char_identity(self):
@@ -2078,6 +2078,35 @@ class Q:
             and (mnl == 0 or st.get("neili", 0) >= min(mnl * 0.50, 150))
         )
 
+    @staticmethod
+    def _has_wielded_weapon(inv):
+        if not inv or "[主兵] --" in inv:
+            return False
+        if "主兵" not in inv:
+            return True
+        line = inv.split("主兵", 1)[0].splitlines()[-1]
+        return "--" not in line
+
+    def _ensure_xiake_weapon(self):
+        """Ensure a sword is wielded; if broken/missing, fetch a free 竹剑 from 武器室."""
+        inv = self.inventory()
+        if self._has_wielded_weapon(inv):
+            return True
+        for cmd in ("wield sword", "wield jian", "wield zhujian"):
+            out = self.send(cmd, wait=2.0)
+            if "装备" in out or "抽出一" in out or "握在手中" in out:
+                return True
+        if self._has_wielded_weapon(self.inventory()):
+            return True
+        # Sword likely broke in combat; fetch a backup 竹剑 from 武当 武器室 if at 十方堂.
+        if self.where() == "十方堂":
+            log("xiake: no weapon wielded; fetching backup sword from 武器室")
+            if self._walk_checked(self.SAFE_CHANT_PLACES["武器室"]):
+                self.send("get zhujian", wait=2.0)
+                self.send("wield zhujian", wait=2.0)
+                self.to_shifang()
+        return self._has_wielded_weapon(self.inventory())
+
     def _prep_xiake_combat(self):
         """Verify combat readiness and configure wimpy / jiali / weapon."""
         st = self.bot.hpbrief()
@@ -2086,11 +2115,9 @@ class Q:
         if mnl < self.XIAKE_MIN_MAX_NEILI or mq < self.XIAKE_MIN_MAX_QI:
             log(f"xiake: stats below combat floor (max_neili={mnl}, max_qi={mq})")
             return False
-        self.send("wimpy 45", wait=2.0)
+        self.send(f"wimpy {self.XIAKE_WIMPY}", wait=2.0)
         self.send("jiali 0", wait=2.0)
-        inv = self.inventory()
-        if "[主兵] --" in inv or ("主兵" in inv and "剑" not in inv.split("主兵", 1)[0].splitlines()[-1]):
-            self.send("wield sword", wait=2.0)
+        self._ensure_xiake_weapon()
         return True
 
     def _retreat_from_zhulou(self):
@@ -2167,7 +2194,7 @@ class Q:
                 return False
             round_end = min(deadline, time.monotonic() + 45.0)
             while time.monotonic() < round_end:
-                chunk = self.bot.wait_output(2.0, quiet=0.4)
+                chunk = self.bot.wait_output(1.0, quiet=0.3)
                 combined = out + "\n" + chunk
                 out = ""
                 killed_mine = (
@@ -2181,24 +2208,37 @@ class Q:
                     self.send("yun recover", wait=2.0, quiet=0.4)
                     self._retreat_from_zhulou()
                     return got
-                if "太极真意阁" in combined:
-                    log("xiake: rescued to 太极真意阁; aborting combat")
+                if any(k in combined for k in ("太极真意阁", "眼前一黑", "濒临昏迷")):
+                    log("xiake: single-hit/burst KO -> rescued to 太极真意阁; aborting this attempt")
+                    if hasattr(self.bot, "is_unconscious") and self.bot.is_unconscious():
+                        self.bot.wait_until_awake()
                     return False
                 if "看来该找机会逃跑了" in combined or "山寨 -" in combined:
                     log(f"xiake: round {rnd} auto-fled via wimpy")
                     self._retreat_from_zhulou()
                     break
+                # Fast check on combat-line damage to our character before next enemy hit
+                if name:
+                    hit_pcts = re.findall(rf"『{re.escape(name)}\([^』]*气血:(\d+)%/", combined)
+                    if hit_pcts and int(hit_pcts[-1]) <= int(self.XIAKE_RETREAT_QI_PCT * 100):
+                        log(f"xiake: round {rnd} heavy hit left {hit_pcts[-1]}% qi; retreating to 山路")
+                        self._retreat_from_zhulou()
+                        break
                 st = self.bot.hpbrief()
                 mq = st.get("max_qi", 0)
                 eq = st.get("eff_qi", mq)
                 qi = st.get("qi", mq)
                 nl = st.get("neili", 0)
-                if mq > 0 and (qi < mq * 0.50 or eq < mq * 0.60 or nl < 80):
+                if mq > 0 and (
+                    qi < mq * self.XIAKE_RETREAT_QI_PCT
+                    or eq < mq * self.XIAKE_RETREAT_EFF_PCT
+                    or nl < 80
+                ):
                     log(f"xiake: round {rnd} tactical retreat (qi={qi}/{mq} eff={eq} nl={nl})")
                     self._retreat_from_zhulou()
                     break
-                if mq > 0 and qi < eq * 0.80 and nl >= 40:
-                    self.send("yun recover", wait=2.0, quiet=0.4)
+                if mq > 0 and qi < eq * 0.85 and nl >= 40:
+                    self.send("yun recover", wait=1.5, quiet=0.3)
                 # Check if fight quietly ended (e.g. target died or we already left)
                 if not chunk.strip():
                     r2, _, t2 = self.look()
