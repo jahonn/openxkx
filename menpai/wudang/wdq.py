@@ -1822,8 +1822,11 @@ class Q:
         ("w", "小路"), ("w", "村口"), ("w", "山路"),
         ("ne", "华阳岩"), ("nd", "山路"),
     ]
-    XIAKE_MIN_MAX_NEILI = 150
-    XIAKE_MIN_MAX_QI = 200
+    # Live combat telemetry (2026-12-25): 竹楼 土匪头 lands 174-376 single-hit bursts
+    # (大皈依光明势/天山雪崩), causing 7/7 1-2 hit KOs at max_qi=364, max_neili=605 before
+    # wimpy 45 can trigger (and unconsciousness causes false link-dead daemon restarts).
+    XIAKE_MIN_MAX_NEILI = 1000
+    XIAKE_MIN_MAX_QI = 1000
     COMBAT_BLOCK_RE = re.compile(r"逃跑失败|拦住你|把路一挡|正在战斗|战斗中|忙着呢")
 
     def _char_identity(self):

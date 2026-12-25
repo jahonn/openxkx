@@ -25,9 +25,9 @@ class FakeBot:
         if len(self.hpbrief_seq) > 1:
             return self.hpbrief_seq.pop(0)
         return self.hpbrief_seq[0] if self.hpbrief_seq else {
-            "exp": 68660, "pot": 3707, "max_neili": 600, "neili": 600,
+            "exp": 68660, "pot": 3707, "max_neili": 1200, "neili": 1200,
             "max_jingli": 200, "jingli": 200,
-            "max_qi": 450, "eff_qi": 450, "qi": 450,
+            "max_qi": 1200, "eff_qi": 1200, "qi": 1200,
             "max_jing": 210, "eff_jing": 210, "jing": 210,
         }
 
@@ -87,10 +87,14 @@ class XiakeTargetAndPrepTests(unittest.TestCase):
         self.assertIsNone(wdq.Q._parse_my_tufeitou(other_only, "测试道童", "testuser"))
 
     def test_prep_rejects_weak_character(self):
-        weak_bot = FakeBot(hpbrief_seq=[{"max_neili": 80, "neili": 80, "max_qi": 150, "eff_qi": 150, "qi": 150}])
-        q = make_q(weak_bot)
-        self.assertFalse(q._prep_xiake_combat())
-        self.assertEqual(weak_bot.sent, [])
+        for stats in (
+            {"max_neili": 80, "neili": 80, "max_qi": 150, "eff_qi": 150, "qi": 150},
+            {"max_neili": 605, "neili": 605, "max_qi": 364, "eff_qi": 347, "qi": 347},
+        ):
+            weak_bot = FakeBot(hpbrief_seq=[stats])
+            q = make_q(weak_bot)
+            self.assertFalse(q._prep_xiake_combat())
+            self.assertEqual(weak_bot.sent, [])
 
     def test_prep_sets_wimpy_and_jiali(self):
         bot = FakeBot()
