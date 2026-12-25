@@ -341,5 +341,63 @@ class XiakeEndToEndTests(unittest.TestCase):
         self.assertEqual(moves, [("enter", "山寨"), ("w", "山路")])
 
 
+    def test_count_my_tufeitou_counts_chinese_multipliers_and_ignores_others(self):
+        tail = (
+            "    三位测试道童的土匪头(Testuser's tufeitou)\n"
+            "    二位路人甲的土匪头(Otheruser's tufeitou)\n"
+            "    测试道童的土匪头的尸体(Corpse)\n"
+        )
+        self.assertEqual(wdq.Q._count_my_tufeitou(tail, "测试道童", "testuser"), 3)
+        two_lines = (
+            "    测试道童的土匪头(Testuser's tufeitou)\n"
+            "    测试道童的土匪头(Testuser's tufeitou)\n"
+        )
+        self.assertEqual(wdq.Q._count_my_tufeitou(two_lines, "测试道童", "testuser"), 2)
+
+    def test_fight_retreats_immediately_when_surrounded_by_stacked_bosses(self):
+        q = make_q()
+        q.room = "山路"
+        sent = []
+        q.send = lambda cmd, **kw: (sent.append(cmd), "")[1]
+        q.where = lambda: q.room
+        q._recover_for_combat = lambda **kw: True
+
+        def fake_enter(steps):
+            q.room = "竹楼"
+            q.tail = (
+                "    三位测试道童的土匪头(Testuser's tufeitou)\n"
+                "测试道童的土匪头喝道：「你，看招！」\n"
+                "看起来测试道童的土匪头想杀死你！\n"
+            )
+            return True
+
+        retreats = []
+        q._walk_hostile_safe = fake_enter
+        q._retreat_from_zhulou = lambda: (retreats.append(True), setattr(q, "room", "山路"), True)[1]
+
+        self.assertFalse(q._fight_tufeitou("测试道童", "testuser", max_rounds=3))
+        self.assertTrue(retreats)
+        self.assertEqual([c for c in sent if c.startswith("kill ")], [])
+
+    def test_fight_retreats_on_failed_escape_line(self):
+        wait_seq = [
+            "看来该找机会逃跑了...\n你逃跑失败。\n",
+            "你消灭了武当山周围无恶不作的土匪，附近地村民都非常感激！\n测试道童的土匪头死了。\n",
+        ]
+        bot = FakeBot(wait_seq=wait_seq)
+        q = make_q(bot)
+        q.room = "山路"
+        sent = []
+        retreats = []
+        q.send = lambda cmd, **kw: (sent.append(cmd), "你从土匪头的尸体身上搜出一双银镯子。" if cmd == "get zhuozi from corpse" else "")[1]
+        q.where = lambda: q.room
+        q._recover_for_combat = lambda **kw: True
+        q._walk_hostile_safe = lambda steps: (setattr(q, "room", "竹楼"), setattr(q, "tail", "    测试道童的土匪头(Testuser's tufeitou)\n"), True)[2]
+        q._retreat_from_zhulou = lambda: (retreats.append(True), setattr(q, "room", "山路"), True)[1]
+
+        self.assertTrue(q._fight_tufeitou("测试道童", "testuser", max_rounds=3))
+        self.assertGreaterEqual(len(retreats), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

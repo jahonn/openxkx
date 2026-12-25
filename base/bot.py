@@ -256,15 +256,29 @@ class Bot:
         after = src[last_ko.end():]
         return not bool(self.AWAKE_RE.search(after))
 
-    def wait_until_awake(self, maxwait=90.0):
-        """Wait for an unconscious/rescued character to wake up without restarting mud.py."""
+    def wait_until_awake(self, maxwait=120.0):
+        """Wait for an unconscious/rescued character to wake up without restarting mud.py.
+
+        Stops immediately if the server actually closed the TCP connection so reconnect
+        is not delayed by the full unconscious wait.
+        """
         self.note("character unconscious/rescued; waiting to wake instead of restarting daemon")
         deadline = time.monotonic() + maxwait
+        last_probe = time.monotonic()
         while time.monotonic() < deadline:
+            if not self.daemon_alive() or not self.connected():
+                self.note("connection closed while unconscious; reconnecting")
+                return False
             self.pull()
             if not self.is_unconscious():
                 if self.probe_alive():
                     self.note("character woke up; link alive")
+                    self._last_tick = time.time()
+                    return True
+            elif time.monotonic() - last_probe >= 10.0:
+                last_probe = time.monotonic()
+                if self.probe_alive():
+                    self.note("character responsive during unconscious wait; link alive")
                     self._last_tick = time.time()
                     return True
             time.sleep(3.0)

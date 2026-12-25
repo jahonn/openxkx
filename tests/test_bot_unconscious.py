@@ -55,5 +55,16 @@ class BotUnconsciousTests(unittest.TestCase):
         self.assertEqual(reconnected, [])
 
 
+    def test_wait_until_awake_exits_immediately_when_server_closes_socket(self):
+        b = self._make_bot()
+        b.daemon_alive = lambda: True
+        b.connected = lambda: False
+        b.probe_alive = lambda: False
+        with patch("time.sleep") as mock_sleep:
+            self.assertFalse(b.wait_until_awake(maxwait=120.0))
+        mock_sleep.assert_not_called()
+        self.assertTrue(any("connection closed while unconscious" in n for n in b.notes))
+
+
 if __name__ == "__main__":
     unittest.main()

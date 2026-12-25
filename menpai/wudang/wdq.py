@@ -1862,6 +1862,29 @@ class Q:
                 return m.group(1).lower()
         return None
 
+    @classmethod
+    def _count_my_tufeitou(cls, look_tail, name, uid):
+        """Count how many of our own 土匪头 are stacked in 竹楼."""
+        if not look_tail:
+            return 0
+        total = 0
+        uid_pat = re.compile(rf"\({re.escape(uid)}'s tufeitou\)", re.I) if uid else None
+        name_pat = re.compile(rf"{re.escape(name)}的土匪头\(") if name else None
+        for line in look_tail.splitlines():
+            s = line.strip()
+            if not s or "尸体" in s or "(Corpse)" in s:
+                continue
+            matched = (uid_pat and uid_pat.search(s)) or (name_pat and name_pat.search(s))
+            if not matched:
+                continue
+            qm = re.match(r"^([零一二两三四五六七八九十百\d]+)位", s)
+            if qm:
+                n = cls.cn_num(qm.group(1))
+                total += n if n and n > 0 else 1
+            else:
+                total += 1
+        return total
+
     def maze_walk_to_taizipo(self):
         """From 龙虎殿 walk down 上十八盘 to 太子坡 using exit signatures."""
         dirs = {"north": "n", "south": "s", "east": "e", "west": "w", "northeast": "ne",
@@ -2181,10 +2204,24 @@ class Q:
                 log("xiake: failed to enter 竹楼")
                 self._retreat_from_zhulou()
                 continue
-            room, _, tail = self.look()
+            # Use the room text returned by entering 竹楼 directly when available so we
+            # do not waste an extra look() round while stacked bosses hit us.
+            if self.room == "竹楼" and getattr(self, "tail", ""):
+                room, tail = self.room, self.tail
+            else:
+                room, _, tail = self.look()
             if room != "竹楼":
                 self._retreat_from_zhulou()
                 continue
+            boss_count = self._count_my_tufeitou(tail, name, uid)
+            aggro_on_entry = any(k in tail for k in ("想杀死你", "打了起来", "看招"))
+            if boss_count >= 3 or (boss_count >= 2 and aggro_on_entry):
+                log(
+                    f"xiake: 竹楼 stacked with {boss_count} own 土匪头 "
+                    f"(aggro={aggro_on_entry}); retreating safely before being surrounded"
+                )
+                self._retreat_from_zhulou()
+                return False
             target = self._parse_my_tufeitou(tail, name, uid)
             if not target:
                 if self._loot_yin_zhuozi():
@@ -2222,8 +2259,12 @@ class Q:
                     if hasattr(self.bot, "is_unconscious") and self.bot.is_unconscious():
                         self.bot.wait_until_awake()
                     return False
-                if "看来该找机会逃跑了" in combined or "山寨 -" in combined:
-                    log(f"xiake: round {rnd} auto-fled via wimpy")
+                if combined.count("想杀死你") >= 2:
+                    log(f"xiake: round {rnd} surrounded by multiple attackers; retreating and aborting")
+                    self._retreat_from_zhulou()
+                    return False
+                if any(k in combined for k in ("你逃跑失败", "看来该找机会逃跑了", "山寨 -")):
+                    log(f"xiake: round {rnd} fleeing to 山路 (wimpy/escape trigger)")
                     self._retreat_from_zhulou()
                     break
                 # Fast check on combat-line damage to our character before next enemy hit
