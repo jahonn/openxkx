@@ -463,6 +463,12 @@ def color_rule_text(rule):
 
 
 # ---------------------------------------------------------------- gemini
+# 2026-12-25 10:52: 「不要包括红色的字」认出「第三十六英雄好汉」（8 字），
+# 但旧上限 6 把它当成 unusable，两次没有提交，第三次只交了「第」。
+# 历史成功答案最长 6 字，但服务端按完整验证码比对，没有 6 字上限。
+MAX_ANSWER_LEN = 12
+
+
 def sanitize_answer(text):
     """Keep only Chinese characters from the model reply."""
     if not text:
@@ -473,7 +479,7 @@ def sanitize_answer(text):
     # Prefer a line that is purely the answer; otherwise join all CJK runs.
     for line in text.splitlines():
         stripped = re.sub(r"[\s\W_]+", "", line)
-        if stripped and CJK_RE.fullmatch(stripped) and 1 <= len(stripped) <= 6:
+        if stripped and CJK_RE.fullmatch(stripped) and 1 <= len(stripped) <= MAX_ANSWER_LEN:
             return stripped
     return "".join(groups)
 
@@ -915,7 +921,7 @@ def solve_fullme(bot, frames=3, max_submit=3, fetcher=None, recognizer=None, api
             if answer in previous_wrong:
                 _note(bot, "attempt %d: model repeated rejected answer %s; not submitting" % (attempt, answer))
                 continue
-            if not (1 <= len(answer) <= 6):
+            if not (1 <= len(answer) <= MAX_ANSWER_LEN):
                 _note(bot, "attempt %d: unusable recognition %r" % (attempt, answer))
                 continue
             rep = _send(bot, "fullme " + answer, wait=5.0)

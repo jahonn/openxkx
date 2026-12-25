@@ -232,6 +232,14 @@ class SolveTests(unittest.TestCase):
         self.assertEqual(hints[0][1], "页面提示")
         self.assertTrue(any("success" in n for n in bot.notes))
 
+    def test_eight_character_answer_is_submitted(self):
+        # 2026-12-25 10:52 「不要包括红色的字」: model read 第三十六英雄好汉, length cap 6 dropped it.
+        bot = FakeBot([MUD_ISSUE, SUCCESS])
+        ok, _, _ = self.solve(bot, ["第三十六英雄好汉"])
+        self.assertTrue(ok)
+        self.assertEqual(bot.sent, ["fullme", "fullme 第三十六英雄好汉"])
+        self.assertEqual(fullme.sanitize_answer("第三十六英雄好汉\n"), "第三十六英雄好汉")
+
     def test_wrong_then_retry_success(self):
         bot = FakeBot([MUD_ISSUE, WRONG, SUCCESS])
         ok, calls, _ = self.solve(bot, ["名帅", "名师"])
