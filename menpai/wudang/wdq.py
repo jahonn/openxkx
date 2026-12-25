@@ -490,7 +490,7 @@ class Q:
                 self.mv("seu"); continue
             if r == "南天门":
                 self.mv("se"); continue
-            if r in ("竹楼", "山寨", "草屋", "小路", "村口", "华阳岩", "隐仙岩", "蒿口", "土路", "草店", "遇真宫", "进山门", "元和观", "好汉坡", "回龙观", "磨针井"):
+            if r in ("竹楼", "山寨", "小树林", "草屋", "小路", "村口", "华阳岩", "隐仙岩", "蒿口", "土路", "草店", "遇真宫", "进山门", "元和观", "好汉坡", "回龙观", "磨针井"):
                 if self._return_from_xiake_area():
                     return True
                 continue
@@ -2132,6 +2132,9 @@ class Q:
                 self.send("halt", wait=1.5)
                 self._mv_hostile_safe("n", "山寨", max_attempts=4)
                 continue
+            if r == "小树林":
+                self._mv_hostile_safe("enter", "山寨", max_attempts=4)
+                continue
             if r == "山寨":
                 self._mv_hostile_safe("w", "山路", max_attempts=4)
                 continue
@@ -2266,6 +2269,8 @@ class Q:
                 return True
             if r == "竹楼":
                 self._retreat_from_zhulou(); continue
+            if r == "小树林":
+                self._mv_hostile_safe("enter", "山寨"); continue
             if r == "山寨":
                 self._mv_hostile_safe("w", "山路"); continue
             if r == "草屋":

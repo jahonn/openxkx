@@ -320,5 +320,15 @@ class XiakeEndToEndTests(unittest.TestCase):
         self.assertTrue(called)
 
 
+    def test_retreat_from_zhulou_recovers_from_xiaoshulin_double_flee(self):
+        q = make_q()
+        rooms = iter(["小树林", "山寨", "山路", "山路"])
+        q.where = lambda: next(rooms, "山路")
+        moves = []
+        q._mv_hostile_safe = lambda d, expect, **kw: (moves.append((d, expect)), True)[1]
+        self.assertTrue(q._retreat_from_zhulou())
+        self.assertEqual(moves, [("enter", "山寨"), ("w", "山路")])
+
+
 if __name__ == "__main__":
     unittest.main()
