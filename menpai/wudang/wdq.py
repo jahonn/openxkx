@@ -63,15 +63,49 @@ RAW = os.path.join(DIR, "session.raw.log")
 QLOG = os.path.join(DIR, "quest.log")
 
 
+def _under_unittest():
+    # "python3 -m unittest discover -s tests" imports unittest before the tests
+    # import wdq, so offline tests never append to the live quest.log.
+    main = sys.modules.get("__main__")
+    return "unittest" in sys.modules or "pytest" in sys.modules or \
+        os.path.basename(getattr(main, "__file__", "") or "").startswith("unittest")
+
+
+def quest_log_path():
+    override = os.environ.get("OPENXKX_QUEST_LOG")
+    if override:
+        return override
+    if _under_unittest():
+        import tempfile
+        return os.path.join(tempfile.gettempdir(), "openxkx-unittest-quest.log")
+    return QLOG
+
+
 def log(msg):
     line = f"[{time.strftime('%H:%M:%S')}] {msg}"
     print(line, flush=True)
-    with open(QLOG, "a", encoding="utf-8") as f:
+    with open(quest_log_path(), "a", encoding="utf-8") as f:
         f.write(line + "\n")
 
 
 def clean(text):
     return "\n".join(l for l in text.splitlines() if not l.strip().startswith(">>>"))
+
+
+def songjing_text_from_held_desc(desc):
+    """Turn 冲虚's held-诵经 description into the assignment wording do_songjing parses.
+
+    「你的诵经任务需要你在十方堂诵唱庄子·杂篇「下卷」的庄子·杂篇·让王(29)。」
+    -> 「今天全派弟子要在十方堂熟读典籍，据说要诵唱庄子·杂篇「下卷」的庄子·杂篇·让王(29)。」
+    """
+    if not desc:
+        return None
+    flat = "".join(desc.split())
+    m = re.search(r"需要你在(\S+?)诵唱(\S+)", flat)
+    if not m:
+        return None
+    place, rest = m.group(1), m.group(2)
+    return f"今天全派弟子要在{place}熟读典籍，据说要诵唱{rest}"
 
 
 def classify_quest_reply(text):
@@ -2600,6 +2634,129 @@ class Q:
         self.cancel("xiake turn-in not accepted")
         return False
 
+    # ---------- unfinished quest held at loop start ----------
+    def ask_held_quest(self):
+        """Ask 冲虚 about success while a quest is held.
+
+        While the quest is unfinished 冲虚 describes it instead of rewarding,
+        e.g. 「你的侠客任务需要你到双井子村帮崔老汉解决麻烦。」 or
+        「你的诵经任务需要你在十方堂诵唱庄子·杂篇「下卷」的庄子·杂篇·让王(29)。」
+        Nothing is cancelled by this query.
+        """
+        out = ""
+        for _ in range(3):
+            out = self.send("ask chongxu about success", wait=4.0, quiet=0.8)
+            if "这里没有这个人" in out:
+                self.to_shifang()
+                continue
+            if "说话太快" in out:
+                time.sleep(2.5)
+                continue
+            marker = "你向冲虚道长打听有关『success』的消息"
+            idx = out.rfind(marker)
+            if idx != -1:
+                out = out[idx:]
+            m_other = re.search(r"\n[^\n]*?(?<!你)向冲虚道长打听", out)
+            if m_other:
+                out = out[:m_other.start()]
+            return out
+        return out
+
+    def handle_unfinished_quest(self, ask_reply=""):
+        """冲虚 said 「还有任务在身」: continue the held quest instead of cancelling it."""
+        if self.where() != "十方堂":
+            self.to_shifang()
+        desc = clean(self.ask_held_quest())
+        flat = " ".join(desc.split())
+        if "奖励" in desc or "出色地完成" in desc:
+            log("unfinished quest: success query was rewarded; quest already completed: " + flat[:120])
+            return True
+        if "侠客" in desc or "崔老汉" in desc:
+            log("unfinished quest is 侠客; continuing it (no cancel): " + flat[:120])
+            log("quest: 侠客 (resumed)")
+            return self.resume_xiake()
+        if "诵经" in desc or "诵唱" in desc:
+            text = songjing_text_from_held_desc(desc)
+            if text:
+                log("unfinished quest is 诵经; continuing it (no cancel): " + flat[:140])
+                return self.do_songjing(text)
+            log("unfinished quest is 诵经 but its description could not be parsed; "
+                "leaving it held (no cancel): " + flat[:140])
+            time.sleep(10)
+            return False
+        kind = None
+        if "阵法" in desc or "五行阵" in desc:
+            kind = "zhenfa"
+        elif "采气" in desc:
+            kind = "caiqi"
+        elif "炼丹" in desc or "丹炉" in desc:
+            kind = "liandan"
+        if kind:
+            log(f"unfinished quest is {kind}; continuing it (no cancel): " + flat[:120])
+            return {"zhenfa": self.do_zhenfa, "caiqi": self.do_caiqi,
+                    "liandan": self.do_liandan}[kind]()
+        if "没有领任何" in desc:
+            # 任务在身 a moment ago but nothing held now: it expired or was
+            # cleared elsewhere.  Nothing to cancel.
+            log("unfinished quest: 冲虚 now says no quest is held; asking for a new quest")
+            return False
+        held = self.held_books()
+        if held:
+            # A carried scripture book means a 诵经 quest, but without the
+            # chapter/place we cannot continue it.  Keep it rather than cancel.
+            log(f"unfinished quest type unknown; carrying scripture books {held} suggests 诵经; "
+                "leaving it held (no cancel): " + flat[:140])
+            time.sleep(10)
+            return False
+        log("unfinished quest type unknown from 冲虚 success reply; leaving it held (no cancel): "
+            + (flat[:140] or "(empty reply)"))
+        time.sleep(10)
+        return False
+
+    def resume_xiake(self):
+        """Continue a 侠客 quest that was already accepted (e.g. before a restart)."""
+        if "银镯子" in ANSI_RE.sub("", self.inventory()):
+            log("xiake resume: 银镯子 already carried; delivering it to 崔老汉")
+            return self._deliver_xiake_bracelet()
+        # do_xiake asks 崔老汉 about 麻烦 again; while the same quest is held he
+        # repeats the request and does not spawn another 土匪头 (ask_info set).
+        return self.do_xiake()
+
+    def _deliver_xiake_bracelet(self):
+        self._recover_for_combat(min_qi_pct=0.75, min_neili_pct=0.40, max_rounds=5)
+        if self.where() != "草屋":
+            # Go back to 十方堂 first (handles 竹楼/小树林/监狱), then walk down
+            # the known route 遇真宫 -> 山路 -> 草屋.
+            self._return_from_xiake_area()
+            self.to_shifang()
+            if not self.go_yuzhengong():
+                return self._xiake_abort("resume: failed to reach 遇真宫 with 银镯子")
+            if not self._walk_checked(self.YUZHENGONG_TO_SHANLU):
+                return self._xiake_abort("resume: failed to reach 山路 with 银镯子")
+            if not self._walk_hostile_safe(self.SHANLU_TO_CAOWU):
+                return self._xiake_abort("resume: failed to reach 草屋 with 银镯子")
+        gout = self.send("give yin zhuozi to cui", wait=3.5, quiet=0.8)
+        if "太感谢" not in gout and "银镯子" in self.inventory():
+            gout = self.send("give cui yin zhuozi", wait=3.5, quiet=0.8)
+        log("xiake give: " + " ".join(clean(gout).split())[:120])
+        self.send("drop ma sheng", wait=2.0)
+        if "太感谢" not in gout and "银镯子" in self.inventory():
+            return self._xiake_abort("崔老汉 did not accept 银镯子")
+        if not self._walk_hostile_safe(self.CAOWU_TO_SHANLU):
+            return self._xiake_abort("failed to leave 草屋 after delivery")
+        if not self._walk_checked(self.SHANLU_TO_YUZHENGONG):
+            return self._xiake_abort("failed to return to 遇真宫")
+        if not self.go_shifang_from_yuzhengong():
+            self.to_shifang()
+        tout = self.turnin()
+        if "奖励" in tout or "完成了侠客" in tout:
+            self.stats["xiake"] = self.stats.get("xiake", 0) + 1
+            self.heal_if_injured()
+            return True
+        log("xiake: turn-in not accepted; cancelling")
+        self.cancel("xiake turn-in not accepted")
+        return False
+
     # ---------- main loop ----------
     def loop(self, minutes=50.0, learn_every=6):
         deadline = time.monotonic() + minutes * 60  # monotonic: host suspend/freeze must not eat the quest budget
@@ -2626,11 +2783,10 @@ class Q:
                 time.sleep(4)
                 continue
             if "任务在身" in c:
-                log("have unfinished quest; cancelling")
-                if self.held_books():
-                    self.return_books()
-                    self.to_shifang()
-                self.cancel("unfinished")
+                # A quest from before a restart/loop start is still ours.  Never
+                # cancel it blindly: 18:59 on 2026-12-25 this cancelled an
+                # unfinished 侠客 and took a new one.
+                self.handle_unfinished_quest(c)
                 continue
             qtype = classify_quest_reply(c)
             if "fullme" in c or "我看你是机器人" in c:
