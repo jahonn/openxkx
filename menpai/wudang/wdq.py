@@ -490,6 +490,10 @@ class Q:
                 self.mv("seu"); continue
             if r == "南天门":
                 self.mv("se"); continue
+            if r in ("竹楼", "山寨", "草屋", "小路", "村口", "华阳岩", "隐仙岩", "蒿口", "土路", "草店", "遇真宫", "进山门", "元和观", "好汉坡", "回龙观", "磨针井"):
+                if self._return_from_xiake_area():
+                    return True
+                continue
             if r == "小校场":
                 if self.leave_xiaochang():
                     return True

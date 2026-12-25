@@ -256,5 +256,14 @@ class XiakeEndToEndTests(unittest.TestCase):
         self.assertEqual(wdq.Q.SHANLU_TO_CAOWU[-1][1], "草屋")
 
 
+    def test_to_shifang_delegates_from_xiake_area(self):
+        q = make_q()
+        q.where = lambda: "华阳岩"
+        called = []
+        q._return_from_xiake_area = lambda: (called.append(True), True)[1]
+        self.assertTrue(q.to_shifang())
+        self.assertTrue(called)
+
+
 if __name__ == "__main__":
     unittest.main()
