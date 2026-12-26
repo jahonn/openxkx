@@ -546,7 +546,7 @@ def parse_gemini_response(data):
 
 
 def recognize(images, api_key=None, model=None, timeout=40, opener=None, mud_hint=None, page_hint=None,
-              fallbacks=None, previous_wrong=None, retry=False, log=None):
+              fallbacks=None, previous_wrong=None, retry=False, log=None, prefer_strong=False):
     """Ask Gemini to read the captcha. Returns sanitized Chinese characters ('' if none).
 
     previous_wrong: answers already rejected by the game; the model is told to
@@ -565,7 +565,8 @@ def recognize(images, api_key=None, model=None, timeout=40, opener=None, mud_hin
         raise FullmeError("no captcha images")
     if retry or any(previous_wrong or []):
         return recognize_retry(images, api_key=api_key, model=model, opener=opener, mud_hint=mud_hint,
-                               page_hint=page_hint, previous_wrong=previous_wrong, log=log)
+                               page_hint=page_hint, previous_wrong=previous_wrong, log=log,
+                               prefer_strong=prefer_strong)
     model = model or get_model()
     chain = [model]
     for m in (FALLBACK_MODELS if fallbacks is None else fallbacks):
@@ -621,18 +622,20 @@ def _recognize_once(images, api_key, model, timeout, opener, mud_hint, page_hint
     return sanitize_answer(parse_gemini_response(raw))
 
 
-def retry_candidates(model=None, retry_model=None):
+def retry_candidates(model=None, retry_model=None, prefer_strong=False):
     """Ordered retry chain as (label, model, max_output_tokens, timeout, thinking) tuples."""
     explicit = retry_model if retry_model is not None else get_retry_model()
     wanted = []
     if explicit:
         wanted.append(("retry-custom", explicit, RETRY_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT,
                        HIGH_THINKING if explicit == THINKING_MODEL else None))
-    wanted += [
-        ("retry-thinking", THINKING_MODEL, RETRY_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, HIGH_THINKING),
-        ("retry-lite", RETRY_LAST_MODEL, DEFAULT_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, None),
-        ("retry-strong", STRONG_MODEL, RETRY_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, None),
-    ]
+    thinking_c = ("retry-thinking", THINKING_MODEL, RETRY_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, HIGH_THINKING)
+    lite_c = ("retry-lite", RETRY_LAST_MODEL, DEFAULT_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, None)
+    strong_c = ("retry-strong", STRONG_MODEL, RETRY_MAX_OUTPUT_TOKENS, RETRY_TIMEOUT, None)
+    if prefer_strong:
+        wanted += [strong_c, thinking_c, lite_c]
+    else:
+        wanted += [thinking_c, lite_c, strong_c]
     out, seen = [], set()
     for c in wanted:
         key = (c[1], bool(c[4]))
@@ -644,7 +647,7 @@ def retry_candidates(model=None, retry_model=None):
 
 
 def recognize_retry(images, api_key=None, model=None, opener=None, mud_hint=None, page_hint=None,
-                    previous_wrong=None, retry_model=None, log=None):
+                    previous_wrong=None, retry_model=None, log=None, prefer_strong=False):
     """Recognition for a retry after the game rejected an answer.
 
     Tries the retry chain in order and returns the first answer that is
@@ -661,7 +664,7 @@ def recognize_retry(images, api_key=None, model=None, opener=None, mud_hint=None
         raise FullmeError("no captcha images")
     rejected = set(w for w in (previous_wrong or []) if w)
     last_answer, last_err, got_answer = None, None, False
-    for label, m, tokens, timeout, thinking in retry_candidates(model, retry_model):
+    for label, m, tokens, timeout, thinking in retry_candidates(model, retry_model, prefer_strong=prefer_strong):
         try:
             ans = _recognize_once(images, api_key, m, timeout, opener, mud_hint, page_hint,
                                   previous_wrong, tokens, thinking)
@@ -788,17 +791,20 @@ def classify_reply(text):
     return "other"
 
 
-def _call_recognizer(recognizer, images, api_key, mud_hint, page_hint, previous_wrong, log=None):
-    """Call recognizer, passing previous_wrong (and log) only when supported."""
+def _call_recognizer(recognizer, images, api_key, mud_hint, page_hint, previous_wrong, log=None,
+                     prefer_strong=False):
+    """Call recognizer, passing previous_wrong (and log/prefer_strong) only when supported."""
     kw = dict(api_key=api_key, mud_hint=mud_hint, page_hint=page_hint)
     params = None
     try:
         params = inspect.signature(recognizer).parameters
     except (TypeError, ValueError):
         pass
-    if log and params and ("log" in params or
-                           any(p.kind == p.VAR_KEYWORD for p in params.values())):
+    has_var_kw = bool(params and any(p.kind == p.VAR_KEYWORD for p in params.values()))
+    if log and params and ("log" in params or has_var_kw):
         kw["log"] = log
+    if prefer_strong and params and ("prefer_strong" in params or has_var_kw):
+        kw["prefer_strong"] = True
     if previous_wrong:
         supports = True
         try:
@@ -912,7 +918,7 @@ def solve_fullme(bot, frames=3, max_submit=3, fetcher=None, recognizer=None, api
             last_page_hint = page_hint or last_page_hint
             try:
                 answer = _call_recognizer(recognizer, images, api_key, mud_hint, page_hint, previous_wrong,
-                                          log=lambda m: _note(bot, m))
+                                          log=lambda m: _note(bot, m), prefer_strong=(attempt >= 3))
             except Exception as e:
                 _note(bot, "gemini recognition failed: %s" % e)
                 save_debug("api_error")

@@ -258,5 +258,28 @@ class SolveRetryIntegrationTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.debug), [])
 
 
+    def test_attempt_3_escalates_to_strong_model(self):
+        self.assertEqual([c[1] for c in fullme.retry_candidates(prefer_strong=True)],
+                         ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"])
+
+        seen = []
+        answers = ["这拗便是", "请拗便是", "远拗便是"]
+
+        def fake_once(images, api_key, model, timeout, opener, mud_hint, page_hint, previous_wrong=None,
+                      max_output_tokens=2048, thinking=None):
+            seen.append((model, list(previous_wrong or []), thinking))
+            return answers[len(seen) - 1]
+        fullme._recognize_once = fake_once
+
+        bot = FakeBot([MUD_ISSUE, WRONG, WRONG, SUCCESS])
+        ok = fullme.solve_fullme(bot, fetcher=lambda url, frames=3: ([JPG], ""), api_key="K",
+                                 debug_dir=self.debug)
+        self.assertTrue(ok)
+        self.assertEqual(bot.sent, ["fullme", "fullme 这拗便是", "fullme 请拗便是", "fullme 远拗便是"])
+        self.assertEqual([s[0] for s in seen],
+                         ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3-flash-preview"])
+        self.assertEqual(seen[2][1], ["这拗便是", "请拗便是"])
+
+
 if __name__ == "__main__":
     unittest.main()
