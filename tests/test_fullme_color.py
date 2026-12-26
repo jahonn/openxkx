@@ -114,6 +114,7 @@ class ColorRuleParseTests(unittest.TestCase):
             "包括有湛蓝色的字": ("include", "blue"),
             "含有血色的字": ("include", "red"),
             "找出暗夜色的字": ("include", "black"),
+            "包含有夜晚颜色的字": ("include", "black"),
             "挑出海水色的字": ("include", "blue"),
             "选出晴天颜色的字": ("include", "blue"),
             "有乌黑色的字": ("include", "black"),

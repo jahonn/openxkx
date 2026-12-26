@@ -273,7 +273,7 @@ def fetch_captcha(page_url, frames=3, interval=0.4, getter=None, sleep=time.slee
 # Some fullme prompts add a colour rule, e.g. "本次fullme请输入只含晚霞颜色的字。"
 # PKUXKX colour-rule captchas use three main ink colours (red, blue, black) with
 # literary / descriptive aliases (e.g. 晚霞/夕阳/激情/暖色/橙 -> red;
-# 大海/天空/晴天/湖水/兰/青 -> blue; 深墨/炭黑/夜幕/暗夜/最暗/最常见字体颜色/与白色相对 -> black).
+# 大海/天空/晴天/湖水/兰/青 -> blue; 深墨/炭黑/夜幕/暗夜/夜晚/最暗/最常见字体颜色/与白色相对 -> black).
 COLOR_WORDS = (
     # Red (红色)
     ("晚霞", "red"), ("朝霞", "red"), ("夕阳", "red"),
@@ -290,7 +290,7 @@ COLOR_WORDS = (
     # Black (黑色)
     ("最常见字体颜色", "black"), ("最常见字体", "black"), ("最常见颜色", "black"),
     ("与白色相对", "black"), ("白色相对", "black"),
-    ("最暗", "black"), ("夜幕", "black"), ("暗夜", "black"), ("黑夜", "black"), ("午夜", "black"),
+    ("最暗", "black"), ("夜幕", "black"), ("暗夜", "black"), ("黑夜", "black"), ("午夜", "black"), ("夜晚", "black"),
     ("深墨", "black"), ("纯黑", "black"), ("炭黑", "black"), ("乌黑", "black"), ("墨黑", "black"), ("漆黑", "black"),
     ("墨", "black"), ("黑", "black"),
     # Green (绿色)
