@@ -42,9 +42,13 @@ def skills_now(bot):
         "taiji-shengong", "cuff", "taiji-quan")}
 
 
+SWORD_IDS = ("qingfeng sword", "sword", "changjian", "jian", "zhujian")
+
+
 def wield_sword(bot):
-    # Prefer the real 长剑; the +5 竹剑 may still be carried as a spare.
-    for wid in ("changjian", "jian", "zhujian"):
+    # Prefer higher-tier swords (e.g. 青锋剑) before fallback 长剑 / 竹剑.
+    out = ""
+    for wid in SWORD_IDS:
         out = bot.send(f"wield {wid}", wait=2.0, quiet=0.4)
         if "没有这样东西" not in out:
             return out
@@ -52,8 +56,10 @@ def wield_sword(bot):
 
 
 def unequip(bot):
-    for wid in ("changjian", "zhujian", "jian"):
-        bot.send(f"unwield {wid}", wait=1.5, quiet=0.4)
+    for wid in SWORD_IDS:
+        out = bot.send(f"unwield {wid}", wait=1.5, quiet=0.4)
+        if "放下" in out or "收回" in out:
+            return out
 
 
 def hp_state(bot):
