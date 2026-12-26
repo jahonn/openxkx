@@ -118,9 +118,10 @@ class ChainWatchTest(unittest.TestCase):
         mk(13, ["python3", "-m", "common.chain_watch"])
         mk(14, ["python3", "-u", "-m", "menpai.wudang.wdq", "loop", "180"])
         mk(15, ["python3", "-m", "menpai.wudang.train_wudang", "martial"])
+        mk(16, ["python3", "-u", "menpai/wudang/practice_combat.py"])
         got = cw.running_bots(root)
         self.assertEqual({k: sorted(v) for k, v in got.items()},
-                         {"wdq": [10, 14], "train": [11, 15]})
+                         {"wdq": [10, 14], "train": [11, 15], "practice": [16]})
 
 
 if __name__ == "__main__":

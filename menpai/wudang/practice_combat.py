@@ -183,13 +183,18 @@ def main():
             tw.check_supply(bot)
         sk = skills_now(bot)
         # 1. taiji-quan via lian cuff (empty hands), only while it gates taiji-jian
-        if sk["taiji-quan"] < min(sk["cuff"], sk["sword"]) and sk["taiji-quan"] <= sk["taiji-jian"] + 2:
+        if (not state.get("capped", {}).get("cuff")
+                and sk["taiji-quan"] < min(sk["cuff"], sk["sword"])
+                and sk["taiji-quan"] <= sk["taiji-jian"] + 2):
             unequip(bot)
             lian(bot, "cuff", 3, state)
+            wield_sword(bot)
         # 2. taiji-jian via lian sword
-        wield_sword(bot)
         # taiji-jian cannot reach taiji-quan; practising earlier only wastes qi.
-        if sk["taiji-jian"] < sk["sword"] and sk["taiji-jian"] < sk["taiji-quan"] - 0.005:
+        if (not state.get("capped", {}).get("sword")
+                and sk["taiji-jian"] < sk["sword"]
+                and sk["taiji-jian"] < sk["taiji-quan"] - 0.005):
+            wield_sword(bot)
             lian(bot, "sword", 4, state)
         # 3. tiyunzong via lian dodge
         if sk["tiyunzong"] < sk["dodge"]:

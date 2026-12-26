@@ -44,6 +44,7 @@ BOTS = {
     "wdq": "menpai/wudang/wdq.py",
     "train": "menpai/wudang/train_wudang.py",
     "moral": "menpai/wudang/moral_trip.py",
+    "practice": "menpai/wudang/practice_combat.py",
 }
 
 GRACE = 45.0          # seconds with no bot before starting the next one
