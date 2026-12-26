@@ -42,6 +42,30 @@ def skills_now(bot):
         "taiji-shengong", "cuff", "taiji-quan")}
 
 
+def can_lian_cuff(sk, capped):
+    return (not capped.get("cuff")
+            and sk["taiji-quan"] < min(sk["cuff"], sk["sword"])
+            and sk["taiji-quan"] <= sk["taiji-jian"] + 2)
+
+
+def can_lian_sword(sk, capped):
+    return (not capped.get("sword")
+            and sk["taiji-jian"] < sk["sword"]
+            and sk["taiji-jian"] < sk["taiji-quan"] - 0.005)
+
+
+def can_lian_dodge(sk, capped):
+    return not capped.get("dodge") and sk["tiyunzong"] < sk["dodge"]
+
+
+def all_practice_done(sk, st, capped, target_nl):
+    lian_left = (can_lian_cuff(sk, capped)
+                 or can_lian_sword(sk, capped)
+                 or can_lian_dodge(sk, capped))
+    neili_done = bool(capped.get("dazuo")) or st.get("max_neili", 0) >= target_nl
+    return (not lian_left) and neili_done
+
+
 SWORD_IDS = ("qingfeng sword", "sword", "changjian", "jian", "zhujian")
 
 
@@ -137,8 +161,10 @@ def lian(bot, basic, rounds, state):
     return True
 
 
-def dazuo_rounds(bot, n, target):
+def dazuo_rounds(bot, n, target, state=None):
     for _ in range(n):
+        if state and state.get("capped", {}).get("dazuo"):
+            return
         st = hp_state(bot)
         if not st:
             log("dazuo: hpbrief unavailable, skipping round")
@@ -153,6 +179,8 @@ def dazuo_rounds(bot, n, target):
             continue
         if "瓶颈" in out or "内力修为似乎已经" in out:
             log(f"dazuo: neili cap reached at max_neili={st['max_neili']}")
+            if state is not None:
+                state.setdefault("capped", {})["dazuo"] = True
             return
 
 
@@ -169,9 +197,9 @@ def main():
         bot.send(cmd, wait=1.5, quiet=0.4)
     start = time.time()
     state = {}
-    base = skills_now(bot)
+    sk = skills_now(bot)
     st0 = bot.hpbrief() or {}
-    log(f"=== PRACTICE START skills={base} max_neili={st0.get('max_neili')} max_qi={st0.get('max_qi')} pot={st0.get('pot')} ===")
+    log(f"=== PRACTICE START skills={sk} max_neili={st0.get('max_neili')} max_qi={st0.get('max_qi')} pot={st0.get('pot')} ===")
     cycle = 0
     while time.time() - start < max_minutes * 60:
         if os.path.exists(STOP_PATH):
@@ -181,35 +209,35 @@ def main():
         tw.maybe_fullme(bot)
         if cycle % 3 == 1:
             tw.check_supply(bot)
-        sk = skills_now(bot)
+        capped = state.get("capped", {})
+        did_lian = False
         # 1. taiji-quan via lian cuff (empty hands), only while it gates taiji-jian
-        if (not state.get("capped", {}).get("cuff")
-                and sk["taiji-quan"] < min(sk["cuff"], sk["sword"])
-                and sk["taiji-quan"] <= sk["taiji-jian"] + 2):
+        if can_lian_cuff(sk, capped):
             unequip(bot)
             lian(bot, "cuff", 3, state)
             wield_sword(bot)
+            did_lian = True
         # 2. taiji-jian via lian sword
         # taiji-jian cannot reach taiji-quan; practising earlier only wastes qi.
-        if (not state.get("capped", {}).get("sword")
-                and sk["taiji-jian"] < sk["sword"]
-                and sk["taiji-jian"] < sk["taiji-quan"] - 0.005):
+        if can_lian_sword(sk, state.get("capped", {})):
             wield_sword(bot)
             lian(bot, "sword", 4, state)
+            did_lian = True
         # 3. tiyunzong via lian dodge
-        if sk["tiyunzong"] < sk["dodge"]:
+        if can_lian_dodge(sk, state.get("capped", {})):
             lian(bot, "dodge", 4, state)
+            did_lian = True
         # 4. dazuo
-        dazuo_rounds(bot, 3, target_nl)
-        sk2 = skills_now(bot)
+        dazuo_rounds(bot, 3, target_nl, state=state)
+        if did_lian or cycle % 10 == 0:
+            sk = skills_now(bot)
         st = bot.hpbrief() or {}
         log("cycle %d: taiji-jian %.2f/%.0f taiji-quan %.2f/%.0f tiyunzong %.2f/%.0f parry %.2f "
             "max_neili %s max_qi %s qi %s pot %s" % (
-                cycle, sk2["taiji-jian"], sk2["sword"], sk2["taiji-quan"], sk2["cuff"],
-                sk2["tiyunzong"], sk2["dodge"], sk2["parry"], st.get("max_neili"),
+                cycle, sk["taiji-jian"], sk["sword"], sk["taiji-quan"], sk["cuff"],
+                sk["tiyunzong"], sk["dodge"], sk["parry"], st.get("max_neili"),
                 st.get("max_qi"), st.get("qi"), st.get("pot")))
-        capped = state.get("capped", {})
-        if all(capped.get(b) for b in ("sword", "dodge")) and st.get("max_neili", 0) >= target_nl:
+        if all_practice_done(sk, st, state.get("capped", {}), target_nl):
             log("all practice targets capped; stopping")
             break
     wield_sword(bot)
