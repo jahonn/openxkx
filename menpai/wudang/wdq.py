@@ -2211,6 +2211,13 @@ class Q:
             inventory_fn=self.inventory,
             weapon_fallback_fn=self._fetch_backup_sword,
         )
+        inv = self.inventory() or ""
+        # 2026-12-27 12:24: with only 竹剑 (+5) and 青色道袍 (+2), 土匪头 hit for
+        # 376 and the character died after wimpy was set to 0.  Do not start the
+        # fight on the backup bamboo sword when the 北侠 armour set is gone.
+        if "竹剑" in inv and "青锋剑" not in inv and "北侠战甲" not in inv:
+            log("xiake: unsafe gear (竹剑 without 青锋剑/北侠战甲); skipping combat quest")
+            return False
         return True
 
     def _escape_jail(self):
