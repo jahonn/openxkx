@@ -155,6 +155,17 @@ def find_route(src, dst):
     return None
 
 
+def in_game(text):
+    """True if the reply ends with a normal game prompt after any login text."""
+    lines = [l for l in (text or "").splitlines() if l.strip()]
+    for l in reversed(lines):
+        if "英文名字" in l or "请输入密码" in l or "Input 1 for GBK" in l:
+            return False
+        if l.strip().startswith(">"):
+            return True
+    return False
+
+
 def practice_blocked(text):
     return any(k in (text or "") for k in BLOCK_TEXTS)
 
@@ -199,8 +210,16 @@ class Sustain:
     # ---- io
     def send(self, cmd, wait=3.0, quiet=0.5):
         out = self.bot.send(cmd, wait=wait, quiet=quiet) or ""
-        if is_offline(out) or getattr(self.bot, "disconnected", False):
+        if not online(self.bot):
             raise Offline(cmd)
+        # Bot.disconnected is sticky when auto_reconnect is off (e.g. the daemon
+        # was restarted by the existing reconnect while we slept). The link is
+        # connected again, so only treat it as offline if the reply itself shows
+        # a login prompt / closed link.
+        if is_offline(out) and not in_game(out):
+            raise Offline(cmd)
+        if getattr(self.bot, "disconnected", False):
+            self.bot.disconnected = False
         return out
 
     def look(self):
