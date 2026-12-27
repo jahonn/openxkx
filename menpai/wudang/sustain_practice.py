@@ -43,6 +43,7 @@ POT_MIN_LEARN = 30          # below this, do not try to learn
 LEARN_BATCHES = 6           # xue ... 10 per batch, per learning visit
 IDLE_RECHECK = 15 * 60      # both blocked & no potential: recheck interval
 OFFLINE_WAIT = 20
+HP_GAP = 7.0
 
 FOOD_ITEMS = ("shanhu baicai", "furong huagu", "basi shanyao", "nuomi zhou")
 DRINK_ITEMS = ("qingshui hulu", "pot")
@@ -118,7 +119,7 @@ def parse_skill(text, skill_id):
 def room_of(look_text, prev=None):
     """Identify the current room from a look reply. Returns room id or None."""
     text = look_text or ""
-    titles = re.findall(r"^\s*(\S+) -\s*$", text, flags=re.M)
+    titles = re.findall(r"^\s*(\S+) -(?:\s.*)?$", text, flags=re.M)
     if not titles:
         return None
     title = titles[-1]
@@ -217,12 +218,22 @@ class Sustain:
         return None
 
     def hp(self):
-        for _ in range(3):
-            st = parse_hp(self.send("hp", wait=3.0, quiet=0.5))
+        """hp is throttled by the game (「你用HP太频繁了」): keep >= HP_GAP between calls."""
+        for _ in range(4):
+            gap = self.clock() - getattr(self, "last_hp", 0.0)
+            if gap < HP_GAP:
+                self.sleep(HP_GAP - gap)
+            self.last_hp = self.clock()
+            out = self.send("hp", wait=3.0, quiet=0.5)
+            st = parse_hp(out)
             if st["food"] is not None and st["water"] is not None:
+                self.last_hp_state = st
                 return st
-            self.sleep(2)
-        return None
+            if "频繁" in out:
+                self.sleep(HP_GAP)
+            else:
+                self.sleep(2)
+        return getattr(self, "last_hp_state", None)
 
     def skills(self):
         out = self.send("cha", wait=3.0, quiet=0.5)
