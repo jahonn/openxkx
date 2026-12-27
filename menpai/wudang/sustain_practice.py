@@ -1,0 +1,593 @@
+#!/usr/bin/env python3
+"""Wudang sustainable safe practice loop for 沈青岚 (qinglanxu).
+
+Keeps training between hourly inspections instead of exiting when a skill caps:
+
+  * in the east 客房 (bed): sleep to restore 精血, then 空手练太极拳
+    (lian cuff) while it is not blocked, then 装备青锋剑练太极剑法
+    (lian sword) while it is not blocked;
+  * a skill is marked blocked on 「需要提高基本功」/「修为不够」/「不能提升」;
+  * when both are blocked and there is potential, walk to 紫霄殿 and
+    xue guxu for cuff (基本拳法, the verified bottleneck), then practise again;
+  * when both are blocked and potential is insufficient, stay safe in the 客房,
+    keep supplies up and re-check periodically;
+  * food low: eat carried food, otherwise go to 膳房, take food and eat;
+    water low: drink carried water, otherwise drink at 龟泉 and restock
+    清水葫芦 in 膳房 (龟泉 cannot fill containers);
+  * always re-wield 青锋剑 when idle/stopping;
+  * never reconnects or logs in itself: while offline it waits for the existing
+    reconnect (chain_watch keepalive);
+  * never sends quest commands; backs off instead of spinning on errors or
+    no progress.
+
+Stop file: sustain.stop in the data dir. Single instance via sustain.lock.
+"""
+import fcntl
+import signal
+import os
+import re
+import sys
+import time
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+BASE_DIR = os.environ.get("OPENXKX_DIR") or REPO_ROOT
+STOP_PATH = os.path.join(BASE_DIR, "sustain.stop")
+LOCK_PATH = os.path.join(BASE_DIR, "sustain.lock")
+
+FOOD_LOW = 120
+WATER_LOW = 120
+POT_MIN_LEARN = 30          # below this, do not try to learn
+LEARN_BATCHES = 6           # xue ... 10 per batch, per learning visit
+IDLE_RECHECK = 15 * 60      # both blocked & no potential: recheck interval
+OFFLINE_WAIT = 20
+
+FOOD_ITEMS = ("shanhu baicai", "furong huagu", "basi shanyao", "nuomi zhou")
+DRINK_ITEMS = ("qingshui hulu", "pot")
+
+BLOCK_TEXTS = ("需要提高基本功", "不能提升", "修为不够", "火候不够", "不能练习", "无法再提高")
+TIRED_TEXTS = ("精血不足", "体力不够", "气血不够", "太累")
+OFFLINE_TEXTS = ("英文名字", "请输入密码", "connection closed", "重新连线", "Input 1 for GBK",
+                 "not connected", "send failed")
+
+ROOM_TITLES = {
+    "youpeidian": "右配殿",
+    "zixiaodian": "紫霄殿",
+    "zuopeidian": "左配殿",
+    "houtang": "后堂",
+    "shanfang": "膳房",
+    "qianyuan": "前院",
+    "guiquan": "龟泉",
+    "shifangtang": "十方堂",
+}
+
+# Directed edges (verified in game logs).
+EDGES = {
+    ("kefang_sleep", "youpeidian"): "w",
+    ("youpeidian", "kefang_sleep"): "e",
+    ("youpeidian", "zixiaodian"): "w",
+    ("zixiaodian", "youpeidian"): "e",
+    ("zixiaodian", "zuopeidian"): "w",
+    ("zuopeidian", "zixiaodian"): "e",
+    ("zuopeidian", "kefang_food"): "w",
+    ("kefang_food", "zuopeidian"): "e",
+    ("zixiaodian", "houtang"): "n",
+    ("houtang", "zixiaodian"): "s",
+    ("houtang", "shanfang"): "e",
+    ("shanfang", "houtang"): "w",
+    ("houtang", "qianyuan"): "n",
+    ("qianyuan", "houtang"): "s",
+    ("qianyuan", "guiquan"): "e",
+    ("guiquan", "qianyuan"): "w",
+    ("zixiaodian", "shifangtang"): "s",
+    ("shifangtang", "zixiaodian"): "n",
+}
+
+
+def log(msg):
+    print("[%s] %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg), flush=True)
+
+
+# ---------------------------------------------------------------- parsing
+def is_offline(text):
+    return any(k in (text or "") for k in OFFLINE_TEXTS)
+
+
+def _last_int(pattern, text):
+    m = re.findall(pattern, text or "")
+    return int(m[-1]) if m else None
+
+
+def parse_hp(text):
+    return {
+        "jing": _last_int(r"【精神】\s*(\d+)", text),
+        "food": _last_int(r"【食物】\s*(\d+)", text),
+        "water": _last_int(r"【饮水】\s*(\d+)", text),
+        "pot": _last_int(r"【潜能】\s*(\d+)", text),
+        "qi": _last_int(r"【气血】\s*(\d+)", text),
+    }
+
+
+def parse_skill(text, skill_id):
+    m = re.findall(re.escape("(" + skill_id + ")") + r"\s*│[^│]*│\s*(\d+\.\d+)/", text or "")
+    return float(m[-1]) if m else None
+
+
+def room_of(look_text, prev=None):
+    """Identify the current room from a look reply. Returns room id or None."""
+    text = look_text or ""
+    titles = re.findall(r"^\s*(\S+) -\s*$", text, flags=re.M)
+    if not titles:
+        return None
+    title = titles[-1]
+    m = re.findall(r"这里(?:明显的|唯一的)?出口有([^。]*)。", text)
+    ex = m[-1] if m else ""
+    if title == "客房":
+        if "大通铺" in text or ("west" in ex and "east" not in ex):
+            return "kefang_sleep"
+        if "east" in ex and "west" not in ex:
+            return "kefang_food"
+        return prev if prev in ("kefang_sleep", "kefang_food") else None
+    for rid, t in ROOM_TITLES.items():
+        if t == title:
+            return rid
+    return None
+
+
+def find_route(src, dst):
+    """BFS over EDGES. Returns list of (cmd, next_room) or None."""
+    if src == dst:
+        return []
+    queue = [(src, [])]
+    seen = {src}
+    while queue:
+        cur, path = queue.pop(0)
+        for (a, b), cmd in EDGES.items():
+            if a == cur and b not in seen:
+                np = path + [(cmd, b)]
+                if b == dst:
+                    return np
+                seen.add(b)
+                queue.append((b, np))
+    return None
+
+
+def practice_blocked(text):
+    return any(k in (text or "") for k in BLOCK_TEXTS)
+
+
+def practice_tired(text):
+    return any(k in (text or "") for k in TIRED_TEXTS)
+
+
+def choose_practice(cuff_blocked, sword_blocked):
+    """Order: 太极拳 first (空手), then 太极剑法 (持剑)."""
+    if not cuff_blocked:
+        return "cuff"
+    if not sword_blocked:
+        return "sword"
+    return None
+
+
+# ---------------------------------------------------------------- runtime
+class Offline(Exception):
+    pass
+
+
+class Lost(Exception):
+    pass
+
+
+class Sustain:
+    def __init__(self, bot, clock=time.time, sleep=time.sleep):
+        self.bot = bot
+        self.clock = clock
+        self.sleep = sleep
+        self.room = None
+        self.cuff_blocked = False
+        self.sword_blocked = False
+        self.last_levels = {}
+        self.stall = 0
+        self.cycles = 0
+        self.idle_until = 0.0
+        self.verify_supply = False
+        self.switch_logged = None
+
+    # ---- io
+    def send(self, cmd, wait=3.0, quiet=0.5):
+        out = self.bot.send(cmd, wait=wait, quiet=quiet) or ""
+        if is_offline(out) or getattr(self.bot, "disconnected", False):
+            raise Offline(cmd)
+        return out
+
+    def look(self):
+        for _ in range(3):
+            out = self.send("look", wait=3.0, quiet=0.6)
+            rid = room_of(out, self.room)
+            if rid:
+                self.room = rid
+                return rid
+            if out.strip():
+                self.room = None
+                log("look: unknown room: %s" % out.strip().replace("\n", " | ")[:160])
+                return None
+            self.sleep(2)
+        return None
+
+    def hp(self):
+        for _ in range(3):
+            st = parse_hp(self.send("hp", wait=3.0, quiet=0.5))
+            if st["food"] is not None and st["water"] is not None:
+                return st
+            self.sleep(2)
+        return None
+
+    def skills(self):
+        out = self.send("cha", wait=3.0, quiet=0.5)
+        return {k: parse_skill(out, k) for k in
+                ("cuff", "sword", "taiji-quan", "taiji-jian", "dodge", "force")}
+
+    # ---- movement
+    def goto(self, dst, depth=0):
+        cur = self.look()
+        if cur is None:
+            raise Lost("unknown room")
+        if cur == dst:
+            return True
+        route = find_route(cur, dst)
+        if route is None:
+            raise Lost("no route %s -> %s" % (cur, dst))
+        for cmd, nxt in route:
+            self.send(cmd, wait=2.5, quiet=0.5)
+            here = self.look()
+            if here != nxt:
+                log("move %s from %s: expected %s got %s" % (cmd, cur, nxt, here))
+                if here is None or depth >= 3:
+                    raise Lost("move %s failed" % cmd)
+                return self.goto(dst, depth + 1)
+            cur = here
+        log("arrived %s" % dst)
+        return True
+
+    # ---- weapons
+    def unwield(self):
+        return self.send("unwield qingfeng sword", wait=2.0, quiet=0.4)
+
+    def wield(self):
+        out = self.send("wield qingfeng sword", wait=2.0, quiet=0.4)
+        if "没有这样东西" in out:
+            log("wield: qingfeng sword not found")
+        return out
+
+    # ---- supplies
+    def eat_carried(self):
+        for item in FOOD_ITEMS:
+            for _ in range(6):
+                out = self.send("eat " + item, wait=2.0, quiet=0.4)
+                if "太饱" in out or "再也塞不下" in out:
+                    return True
+                if "没有" in out or "什么" in out:
+                    break
+                if "吃" in out or "喝" in out:
+                    log("ate carried %s" % item)
+        return False
+
+    def drink_carried(self):
+        for item in DRINK_ITEMS:
+            for _ in range(8):
+                out = self.send("drink " + item, wait=2.0, quiet=0.4)
+                if "喝太多" in out or "再也灌不下" in out:
+                    return True
+                if "没有" in out or "一滴也不剩" in out or "什么" in out:
+                    break
+                if "喝" in out:
+                    log("drank carried %s" % item)
+        return False
+
+    def shanfang_food(self):
+        self.goto("shanfang")
+        got = []
+        for item in ("shanhu baicai", "furong huagu", "nuomi zhou", "basi shanyao"):
+            out = self.send("get " + item, wait=2.0, quiet=0.4)
+            if "捡起" in out:
+                got.append(item)
+        log("膳房取食物: %s" % (got or "none"))
+        for _ in range(3):
+            self.eat_carried()
+            st = self.hp()
+            if st and st["food"] >= 280:
+                break
+        for item in ("shanhu baicai", "nuomi zhou"):
+            self.send("get " + item, wait=2.0, quiet=0.4)
+        st = self.hp()
+        log("膳房补给后 food=%s water=%s" % (st and st["food"], st and st["water"]))
+        return st
+
+    def shanfang_hulu(self):
+        self.goto("shanfang")
+        got = 0
+        for _ in range(3):
+            out = self.send("get qingshui hulu", wait=2.0, quiet=0.4)
+            if "捡起" in out:
+                got += 1
+        log("膳房取清水葫芦: %d" % got)
+        return got
+
+    def guiquan_drink(self):
+        self.goto("guiquan")
+        for _ in range(4):
+            out = self.send("drink", wait=2.5, quiet=0.5)
+            if "喝太多" in out or "再也灌不下" in out:
+                break
+        st = self.hp()
+        log("龟泉喝水后 water=%s" % (st and st["water"]))
+        return st
+
+    def supply(self, force=False):
+        st = self.hp()
+        if not st:
+            log("supply: hp unreadable")
+            return None
+        need_food = force or st["food"] < FOOD_LOW
+        need_water = force or st["water"] < WATER_LOW
+        if not need_food and not need_water:
+            return st
+        log("supply needed: food=%s water=%s force=%s" % (st["food"], st["water"], force))
+        if need_food and not force:
+            self.eat_carried()
+            st = self.hp() or st
+        if need_water and not force:
+            self.drink_carried()
+            st = self.hp() or st
+        if force or st["food"] < FOOD_LOW:
+            st = self.shanfang_food() or st
+        if force or st["water"] < WATER_LOW:
+            st = self.guiquan_drink() or st
+        if need_water:
+            # restock carried drinking water (containers cannot be filled at 龟泉)
+            self.shanfang_hulu()
+        self.goto("kefang_sleep")
+        st = self.hp() or st
+        log("supply done: food=%s water=%s room=%s" % (st["food"], st["water"], self.room))
+        return st
+
+    # ---- sleeping
+    def do_sleep(self):
+        if self.room != "kefang_sleep":
+            self.goto("kefang_sleep")
+        out = self.send("sleep", wait=4.0, quiet=0.6)
+        if "刚刚睡过" in out or "睡不着" in out:
+            self.sleep(30)
+            out = self.send("sleep", wait=4.0, quiet=0.6)
+        if "不是你能睡" in out:
+            self.room = None
+            self.goto("kefang_sleep")
+            return False
+        end = self.clock() + 60
+        buf = out
+        while "醒来" not in buf and self.clock() < end:
+            self.sleep(2)
+            chunk = self.bot.pull() if hasattr(self.bot, "pull") else ""
+            if chunk:
+                buf += chunk
+                if is_offline(chunk):
+                    raise Offline("sleep")
+        return "醒来" in buf
+
+    # ---- practice
+    def practice(self, kind):
+        """kind: cuff (太极拳, empty hands) or sword (太极剑法, wield sword)."""
+        if kind == "cuff":
+            out = self.unwield()
+            log("unwield for 太极拳: %s" % out.strip().splitlines()[-1][:40] if out.strip() else "?")
+            cmd, sid = "lian cuff 15", "taiji-quan"
+        else:
+            out = self.wield()
+            log("wield for 太极剑法: %s" % out.strip().splitlines()[-1][:40] if out.strip() else "?")
+            cmd, sid = "lian sword 15", "taiji-jian"
+        blocked = False
+        for _ in range(6):
+            out = self.send(cmd, wait=3.0, quiet=0.5)
+            if "必须空手" in out:
+                self.unwield()
+                continue
+            if kind == "sword" and (("装备" in out and "武器" in out) or "没有拿" in out):
+                self.wield()
+                continue
+            if practice_blocked(out):
+                lines = [l.strip() for l in out.splitlines() if practice_blocked(l)]
+                log("BLOCK %s: %s" % (sid, lines[-1:]))
+                blocked = True
+                break
+            if practice_tired(out):
+                break
+        lv = self.skills().get(sid)
+        return blocked, lv
+
+    # ---- learning
+    def learn_cuff(self, st):
+        pot = st.get("pot") if st else None
+        if pot is None or pot < POT_MIN_LEARN:
+            return False
+        before = self.skills().get("cuff")
+        self.goto("zixiaodian")
+        for i in range(LEARN_BATCHES):
+            out = self.send("xue guxu for cuff 10", wait=3.0, quiet=0.5)
+            if "潜能已经发挥到极限" in out or "没有办法再成长" in out:
+                log("learn: potential exhausted")
+                break
+            if "附近没有" in out or "没有这个人" in out:
+                log("learn: guxu not here")
+                break
+            if "太累了" in out:
+                self.send("yun regenerate", wait=2.0, quiet=0.4)
+            hp = self.hp()
+            if hp and hp["pot"] is not None and hp["pot"] < POT_MIN_LEARN:
+                log("learn: potential low (%s)" % hp["pot"])
+                break
+        after = self.skills().get("cuff")
+        hp = self.hp()
+        log("learn cuff: %s -> %s pot=%s" % (before, after, hp and hp["pot"]))
+        self.goto("kefang_sleep")
+        if after is not None and before is not None and after > before:
+            self.cuff_blocked = False
+            self.sword_blocked = False
+            return True
+        return False
+
+    # ---- one cycle
+    def cycle(self):
+        self.cycles += 1
+        if self.look() != "kefang_sleep":
+            if self.room is None:
+                raise Lost("not in known safe room")
+            self.goto("kefang_sleep")
+        st = self.supply()
+        if st is None:
+            raise Lost("hp unreadable")
+        if self.verify_supply:
+            self.verify_supply = False
+            log("verify: running supply route once")
+            self.supply(force=True)
+
+        kind = choose_practice(self.cuff_blocked, self.sword_blocked)
+        if kind is None:
+            self.wield()
+            pot = st.get("pot")
+            if pot is not None and pot >= POT_MIN_LEARN:
+                log("both blocked; potential=%s -> learn 基本拳法" % pot)
+                if self.learn_cuff(st):
+                    self.stall = 0
+                    return
+            else:
+                log("both blocked; potential=%s insufficient; safe idle with supplies" % pot)
+            self.idle_until = self.clock() + IDLE_RECHECK
+            self.wield()
+            return
+
+        if self.switch_logged != kind:
+            if self.switch_logged is not None:
+                log("SWITCH %s -> %s" % (self.switch_logged, kind))
+            self.switch_logged = kind
+        self.do_sleep()
+        blocked, lv = self.practice(kind)
+        sid = "taiji-quan" if kind == "cuff" else "taiji-jian"
+        if blocked:
+            if kind == "cuff":
+                self.cuff_blocked = True
+            else:
+                self.sword_blocked = True
+        prev = self.last_levels.get(sid)
+        if lv is not None:
+            if prev is not None and lv <= prev and not blocked:
+                self.stall += 1
+            else:
+                self.stall = 0
+            self.last_levels[sid] = lv
+        st = self.hp() or {}
+        log("cycle %d %s lv=%s blocked=%s food=%s water=%s pot=%s stall=%d" % (
+            self.cycles, sid, lv, blocked, st.get("food"), st.get("water"), st.get("pot"), self.stall))
+        self.wield()
+
+    def idle_tick(self):
+        """Both skills blocked and no potential: stay safe, keep supplies."""
+        if self.look() != "kefang_sleep":
+            self.goto("kefang_sleep")
+        self.supply()
+        self.wield()
+        st = self.hp() or {}
+        log("idle: food=%s water=%s pot=%s" % (st.get("food"), st.get("water"), st.get("pot")))
+        # Do not clear idle_until here: if learning failed while potential looked
+        # sufficient, retrying every cycle would spin. Wait for the recheck time.
+        self.sleep(120)
+
+
+def online(bot):
+    try:
+        return bool(bot.daemon_alive() and bot.connected())
+    except Exception:
+        return False
+
+
+def main():
+    from base.bot import Bot
+    try:
+        from menpai.wudang import train_wudang as tw
+    except Exception:
+        tw = None
+    lock_fh = open(LOCK_PATH, "a+")
+    try:
+        fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another sustain loop is running; exiting", flush=True)
+        sys.exit(3)
+    lock_fh.seek(0); lock_fh.truncate(); lock_fh.write(str(os.getpid())); lock_fh.flush()
+
+    bot = Bot(min_gap=0.8, quiet=0.5, auto_reconnect=False)
+    s = Sustain(bot)
+    s.verify_supply = "--verify-supply" in sys.argv
+    log("=== SUSTAIN START pid=%d verify_supply=%s ===" % (os.getpid(), s.verify_supply))
+
+    def _term(signum, frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, _term)
+    was_offline = False
+    errors = 0
+    try:
+        while not os.path.exists(STOP_PATH):
+            if not online(bot):
+                if not was_offline:
+                    log("offline: waiting for existing reconnect")
+                was_offline = True
+                time.sleep(OFFLINE_WAIT)
+                continue
+            if was_offline:
+                log("back online (existing reconnect)")
+                was_offline = False
+                s.room = None
+                time.sleep(5)
+            try:
+                if tw is not None:
+                    try:
+                        tw.maybe_fullme(bot)
+                    except Exception as e:
+                        log("fullme check error %s" % type(e).__name__)
+                if s.idle_until and s.clock() < s.idle_until and s.cuff_blocked and s.sword_blocked:
+                    s.idle_tick()
+                else:
+                    s.idle_until = 0.0
+                    s.cycle()
+                errors = 0
+                if s.stall >= 6:
+                    log("no progress for %d practices; backing off 10 min" % s.stall)
+                    s.stall = 0
+                    time.sleep(600)
+            except Offline:
+                if not was_offline:
+                    log("offline during command: waiting for existing reconnect")
+                was_offline = True
+                time.sleep(OFFLINE_WAIT)
+            except Lost as e:
+                errors += 1
+                log("lost: %s (errors=%d)" % (e, errors))
+                time.sleep(min(600, 30 * errors))
+            except Exception as e:
+                errors += 1
+                log("error %s: %s (errors=%d)" % (type(e).__name__, str(e)[:120], errors))
+                time.sleep(min(600, 30 * errors))
+    except KeyboardInterrupt:
+        log("signal received; stopping")
+    finally:
+        try:
+            if online(bot):
+                s.wield()
+                log("final: rewield qingfeng sword")
+        except Exception:
+            pass
+        log("=== SUSTAIN STOP ===")
+
+
+if __name__ == "__main__":
+    main()
