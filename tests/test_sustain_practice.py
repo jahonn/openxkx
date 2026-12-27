@@ -80,3 +80,212 @@ class DecisionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------- fakes
+THROTTLE = "你不是刚查看过吗？\n> \n"
+
+
+def skill_table(cuff, tq=67.00, tj=68.00):
+    return ("┌───技能列表(共十二项)───────────┬──────┬───────┐\n"
+            "│  基本拳法(cuff)                              │不足挂齿    │   %.2f/85   │\n"
+            "│□太极剑法(taiji-jian)                        │不足挂齿    │   %.2f/85   │\n"
+            "│□太极拳(taiji-quan)                          │不足挂齿    │   %.2f/85   │\n"
+            "└─────────────────────────────北大侠客行────┘\n> \n" % (cuff, tj, tq))
+
+
+def hp_text(pot, food=250, water=250):
+    return HP.replace("722", str(pot)).replace("267", str(food)).replace("283", str(water))
+
+
+ZIXIAO = "紫霄殿 - ★\n    殿内。\n\n    这里明显的出口有 west、north、south 和 east。\n\n    武当派道长 谷虚道长(Guxu daozhang)\n> \n"
+YOUPEI = "右配殿 - \n    殿房。\n\n    这里明显的出口有 west 和 east。\n> \n"
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 1000.0
+        self.slept = []
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.t += s
+
+
+class FakeBot:
+    """Minimal game: cha throttle, learning raises 基本拳法, practice blocks below a threshold."""
+
+    def __init__(self, clock, cuff=67.64, pot=722, unlock_at=68.00, throttle_cha=True):
+        self.clock = clock
+        self.cuff = cuff
+        self.pot = pot
+        self.unlock_at = unlock_at
+        self.throttle_cha = throttle_cha
+        self.last_cha = None
+        self.room = "kefang"
+        self.cmds = []
+        self.disconnected = False
+        self.learn_fails = False
+        self.cha_always_bad = False
+
+    def daemon_alive(self):
+        return True
+
+    def connected(self):
+        return True
+
+    def pull(self):
+        return ""
+
+    def send(self, cmd, wait=3.0, quiet=0.5):
+        self.cmds.append(cmd)
+        self.clock.t += 1
+        if cmd == "cha":
+            if self.cha_always_bad:
+                return THROTTLE
+            if (self.throttle_cha and self.last_cha is not None
+                    and self.clock.t - self.last_cha < 11):
+                return THROTTLE
+            self.last_cha = self.clock.t
+            return skill_table(self.cuff)
+        if cmd == "hp":
+            return hp_text(self.pot)
+        if cmd == "look":
+            return {"kefang": SLEEP_ROOM, "you": YOUPEI, "zixiao": ZIXIAO}[self.room]
+        if cmd == "w":
+            self.room = {"kefang": "you", "you": "zixiao"}[self.room]
+            return "> \n"
+        if cmd == "e":
+            self.room = {"zixiao": "you", "you": "kefang"}[self.room]
+            return "> \n"
+        if cmd.startswith("xue guxu for cuff"):
+            if self.learn_fails or self.pot < 10:
+                return "你的潜能已经发挥到极限了。\n> \n"
+            self.pot -= 10
+            self.cuff = round(self.cuff + 0.02, 2)
+            return "你向谷虚道长请教十次有关「基本拳法」的疑问。\n似乎有些心得。\n> \n"
+        if cmd.startswith("lian cuff"):
+            if self.cuff <= self.unlock_at - 0.001 and self.cuff < self.unlock_at:
+                return "你需要提高基本功，不然练得再多也没有用。\n> \n"
+            return "你的太极拳进步了。\n> \n"
+        if cmd == "sleep":
+            return "你一觉醒来。\n> \n"
+        return "> \n"
+
+
+def make(clock=None, **kw):
+    clock = clock or FakeClock()
+    bot = FakeBot(clock, **kw)
+    s = sp.Sustain(bot, clock=clock, sleep=clock.sleep)
+    s.room = "kefang_sleep"
+    return s, bot, clock
+
+
+class LearnOutcomeTest(unittest.TestCase):
+    def test_throttled_before_uses_last_known(self):
+        # 04:10:38 incident: before=None (throttled), after=67.76, pot 722->670
+        self.assertEqual(sp.learn_outcome(None, 67.76, 722, 670, last_cuff=67.64), "progress")
+
+    def test_throttled_both_uses_potential(self):
+        self.assertEqual(sp.learn_outcome(None, None, 722, 670), "progress")
+        self.assertEqual(sp.learn_outcome(None, None, 722, 722), "none")
+
+    def test_unreadable_everything_unknown(self):
+        self.assertEqual(sp.learn_outcome(None, None, None, None), "unknown")
+        self.assertEqual(sp.learn_outcome(None, 67.76, None, None), "unknown")
+
+    def test_confirmed_none(self):
+        self.assertEqual(sp.learn_outcome(67.64, 67.64, 722, 722), "none")
+
+    def test_normal_progress(self):
+        self.assertEqual(sp.learn_outcome(67.88, 68.01, 613, 554), "progress")
+
+
+class SkillsThrottleTest(unittest.TestCase):
+    def test_retries_after_throttle(self):
+        s, bot, clock = make()
+        self.assertEqual(s.skills()["cuff"], 67.64)
+        # second read right away would be throttled; skills() must wait and retry
+        self.assertEqual(s.skills()["cuff"], 67.64)
+        self.assertNotIn(THROTTLE, [])
+
+    def test_gives_up_with_none_not_stale(self):
+        s, bot, clock = make()
+        s.skills()
+        bot.cha_always_bad = True
+        lv = s.skills()
+        self.assertIsNone(lv["cuff"])
+        self.assertEqual(s.last_skills["cuff"], 67.64)
+
+
+class BothBlockedTest(unittest.TestCase):
+    def incident_0410(self):
+        """Reproduce 04:10: practice cha, 10 s later learn's before-cha is throttled."""
+        s, bot, clock = make()
+        s.skills()  # practice's cha at 04:10:28
+        clock.t += 9
+        s.cuff_blocked = s.sword_blocked = True
+        return s, bot, clock
+
+    def test_throttled_before_check_does_not_idle(self):
+        s, bot, clock = self.incident_0410()
+        s.after_both_blocked({"pot": 722})
+        self.assertGreater(bot.cuff, 67.64)
+        # learning progressed but 基本拳法 < 68: still blocked -> no long idle
+        self.assertTrue(s.cuff_blocked and s.sword_blocked)
+        self.assertLessEqual(s.idle_until, clock.t)
+
+    def test_continues_learning_until_unlocked(self):
+        s, bot, clock = self.incident_0410()
+        visits = 0
+        while s.cuff_blocked and s.sword_blocked and visits < 10:
+            self.assertLessEqual(s.idle_until, clock.t, "long idle while potential remains")
+            s.after_both_blocked({"pot": bot.pot})
+            visits += 1
+            # no bouncing: between learning visits 太极剑法 is never practised
+        self.assertFalse(s.cuff_blocked)
+        self.assertGreaterEqual(bot.cuff, 68.00)
+        self.assertFalse(any(c.startswith("lian sword") for c in bot.cmds))
+        self.assertLessEqual(visits, 4)
+
+    def test_unlocked_after_learning_resumes(self):
+        s, bot, clock = make(cuff=67.95, unlock_at=68.00)
+        s.cuff_blocked = s.sword_blocked = True
+        s.after_both_blocked({"pot": 722})
+        self.assertFalse(s.cuff_blocked)
+        self.assertEqual(s.idle_until, 0.0)
+
+    def test_no_progress_backs_off_not_spin(self):
+        s, bot, clock = make()
+        bot.learn_fails = True
+        s.cuff_blocked = s.sword_blocked = True
+        s.after_both_blocked({"pot": 722})
+        first = s.idle_until - clock.t
+        self.assertLessEqual(first, sp.SHORT_RETRY + 1)
+        s.idle_until = 0
+        s.after_both_blocked({"pot": 722})
+        self.assertGreater(s.idle_until - clock.t, sp.SHORT_RETRY + 1)
+
+    def test_unreadable_checks_short_retry_then_backoff(self):
+        s, bot, clock = make()
+        bot.cha_always_bad = True
+        bot.learn_fails = True  # no potential spent, no levels readable
+        s.hp = lambda: None     # potential unreadable too -> outcome unknown
+        s.cuff_blocked = s.sword_blocked = True
+        waits = []
+        for _ in range(sp.UNKNOWN_LIMIT):
+            s.idle_until = 0
+            s.after_both_blocked({"pot": 722})
+            waits.append(s.idle_until - clock.t)
+        self.assertLessEqual(waits[0], sp.SHORT_RETRY + 1)
+        self.assertGreater(waits[-1], sp.SHORT_RETRY + 1)
+
+    def test_insufficient_potential_long_idle(self):
+        s, bot, clock = make(pot=10)
+        s.cuff_blocked = s.sword_blocked = True
+        s.after_both_blocked({"pot": 10})
+        self.assertGreater(s.idle_until - clock.t, sp.SHORT_RETRY + 1)
+        self.assertFalse(any(c.startswith("xue") for c in bot.cmds))

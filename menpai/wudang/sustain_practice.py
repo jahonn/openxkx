@@ -42,6 +42,11 @@ WATER_LOW = 120
 POT_MIN_LEARN = 30          # below this, do not try to learn
 LEARN_BATCHES = 6           # xue ... 10 per batch, per learning visit
 IDLE_RECHECK = 15 * 60      # both blocked & no potential: recheck interval
+CHA_GAP = 12.0              # cha/skills share a throttle (「你不是刚查看过吗？」) of up to ~11 s
+CHA_TRIES = 4
+SHORT_RETRY = 60            # unconfirmed learning outcome: retry soon, not after IDLE_RECHECK
+UNKNOWN_LIMIT = 3           # consecutive unconfirmed outcomes before the long backoff
+LEARN_FAIL_LIMIT = 2        # consecutive confirmed no-progress learnings before the long backoff
 OFFLINE_WAIT = 20
 HP_GAP = 7.0
 
@@ -166,6 +171,34 @@ def in_game(text):
     return False
 
 
+def cha_throttled(text):
+    return "刚查看过" in (text or "")
+
+
+def learn_outcome(before, after, pot_before, pot_after, last_cuff=None):
+    """Classify one 基本拳法 learning visit.
+
+    Returns "progress", "none" (confirmed no progress) or "unknown" (skill
+    check throttled/unreadable and no potential evidence either way).
+    A throttled `cha` (before/after None) must not be read as "no progress":
+    fall back to the last known 基本拳法 level and to the potential spent.
+    """
+    if before is None:
+        before = last_cuff
+    if before is not None and after is not None:
+        if after > before:
+            return "progress"
+        if pot_before is not None and pot_after is not None and pot_after < pot_before:
+            # potential spent but level not higher: still learning happened
+            return "progress"
+        return "none"
+    if pot_before is not None and pot_after is not None:
+        return "progress" if pot_after < pot_before else "none"
+    if after is not None and last_cuff is not None:
+        return "progress" if after > last_cuff else "unknown"
+    return "unknown"
+
+
 def practice_blocked(text):
     return any(k in (text or "") for k in BLOCK_TEXTS)
 
@@ -206,6 +239,10 @@ class Sustain:
         self.idle_until = 0.0
         self.verify_supply = False
         self.switch_logged = None
+        self.last_skills = {}
+        self.last_cha_ok = 0.0
+        self.learn_unknown = 0
+        self.learn_fail = 0
 
     # ---- io
     def send(self, cmd, wait=3.0, quiet=0.5):
@@ -255,9 +292,32 @@ class Sustain:
         return getattr(self, "last_hp_state", None)
 
     def skills(self):
-        out = self.send("cha", wait=3.0, quiet=0.5)
-        return {k: parse_skill(out, k) for k in
-                ("cuff", "sword", "taiji-quan", "taiji-jian", "dodge", "force")}
+        """Read skill levels via cha, retrying when the game throttles it.
+
+        cha and skills share a throttle (「你不是刚查看过吗？」, up to ~11 s).
+        Returns fresh levels, or all-None values if still unreadable (never a
+        stale cache, so callers can tell fresh from unreadable).
+        """
+        keys = ("cuff", "sword", "taiji-quan", "taiji-jian", "dodge", "force")
+        for attempt in range(CHA_TRIES):
+            gap = self.clock() - self.last_cha_ok
+            if self.last_cha_ok and gap < CHA_GAP:
+                self.sleep(CHA_GAP - gap)
+            out = self.send("cha", wait=3.0, quiet=0.5)
+            lv = {k: parse_skill(out, k) for k in keys}
+            if any(v is not None for v in lv.values()):
+                self.last_cha_ok = self.clock()
+                self.last_skills = dict(lv)
+                return lv
+            if cha_throttled(out):
+                log("cha throttled (attempt %d); waiting" % (attempt + 1))
+                # Another viewer (or an unknown last read) may hold the throttle.
+                if not self.last_cha_ok or self.clock() - self.last_cha_ok >= CHA_GAP:
+                    self.sleep(CHA_GAP)
+            else:
+                self.sleep(2)
+        log("cha unreadable after %d tries" % CHA_TRIES)
+        return {k: None for k in keys}
 
     # ---- movement
     def goto(self, dst, depth=0):
@@ -440,8 +500,10 @@ class Sustain:
     def learn_cuff(self, st):
         pot = st.get("pot") if st else None
         if pot is None or pot < POT_MIN_LEARN:
-            return False
+            return "none"
+        pot_before = pot
         before = self.skills().get("cuff")
+        last_cuff = self.last_skills.get("cuff")
         self.goto("zixiaodian")
         for i in range(LEARN_BATCHES):
             out = self.send("xue guxu for cuff 10", wait=3.0, quiet=0.5)
@@ -459,13 +521,87 @@ class Sustain:
                 break
         after = self.skills().get("cuff")
         hp = self.hp()
-        log("learn cuff: %s -> %s pot=%s" % (before, after, hp and hp["pot"]))
+        pot_after = hp.get("pot") if hp else None
+        outcome = learn_outcome(before, after, pot_before, pot_after, last_cuff)
+        log("learn cuff: %s -> %s pot=%s->%s outcome=%s" % (
+            before if before is not None else last_cuff, after, pot_before, pot_after, outcome))
+        if after is not None:
+            self.last_skills["cuff"] = after
         self.goto("kefang_sleep")
-        if after is not None and before is not None and after > before:
-            self.cuff_blocked = False
-            self.sword_blocked = False
-            return True
-        return False
+        return outcome
+
+    def probe_cuff(self):
+        """After learning, check whether 太极拳 is unlocked (one practice).
+
+        Returns True if 太极拳 is no longer blocked. If still blocked, both
+        flags stay set so the next cycle learns again instead of bouncing
+        through blocked 太极拳 / 太极剑法 practices.
+        """
+        if self.look() != "kefang_sleep":
+            if self.room is None:
+                raise Lost("not in known safe room")
+            self.goto("kefang_sleep")
+        self.do_sleep()
+        blocked, lv = self.practice("cuff")
+        log("probe 太极拳 after learn: lv=%s blocked=%s" % (lv, blocked))
+        if blocked:
+            self.cuff_blocked = True
+            self.sword_blocked = True
+            return False
+        self.cuff_blocked = False
+        self.sword_blocked = False
+        if lv is not None:
+            self.last_levels["taiji-quan"] = lv
+        self.switch_logged = "cuff"
+        return True
+
+    def after_both_blocked(self, st):
+        """Both skills blocked: learn 基本拳法, then decide whether to idle."""
+        self.wield()
+        pot = st.get("pot")
+        if pot is None or pot < POT_MIN_LEARN:
+            log("both blocked; potential=%s insufficient; safe idle with supplies" % pot)
+            self.idle_until = self.clock() + IDLE_RECHECK
+            self.wield()
+            return
+        log("both blocked; potential=%s -> learn 基本拳法" % pot)
+        outcome = self.learn_cuff(st)
+        if outcome == "progress":
+            self.learn_unknown = 0
+            self.learn_fail = 0
+            self.stall = 0
+            if self.probe_cuff():
+                return
+            hp = self.hp() or {}
+            pot = hp.get("pot")
+            if pot is None or pot >= POT_MIN_LEARN:
+                log("基本拳法 still not enough to unlock 太极拳; potential=%s -> learn again promptly" % pot)
+                return
+            log("基本拳法 still not enough and potential=%s insufficient; safe idle" % pot)
+            self.idle_until = self.clock() + IDLE_RECHECK
+            return
+        if outcome == "unknown":
+            self.learn_unknown += 1
+            if self.learn_unknown < UNKNOWN_LIMIT:
+                log("learning outcome unconfirmed (%d/%d); retrying in %ds" % (
+                    self.learn_unknown, UNKNOWN_LIMIT, SHORT_RETRY))
+                self.idle_until = self.clock() + SHORT_RETRY
+                return
+            log("learning outcome unconfirmed %d times; backing off %ds" % (
+                self.learn_unknown, IDLE_RECHECK))
+            self.learn_unknown = 0
+            self.idle_until = self.clock() + IDLE_RECHECK
+            return
+        # confirmed no progress
+        self.learn_fail += 1
+        if self.learn_fail < LEARN_FAIL_LIMIT:
+            log("learning made no progress (%d/%d); retrying in %ds" % (
+                self.learn_fail, LEARN_FAIL_LIMIT, SHORT_RETRY))
+            self.idle_until = self.clock() + SHORT_RETRY
+            return
+        log("learning made no progress %d times; backing off %ds" % (self.learn_fail, IDLE_RECHECK))
+        self.learn_fail = 0
+        self.idle_until = self.clock() + IDLE_RECHECK
 
     # ---- one cycle
     def cycle(self):
@@ -484,17 +620,7 @@ class Sustain:
 
         kind = choose_practice(self.cuff_blocked, self.sword_blocked)
         if kind is None:
-            self.wield()
-            pot = st.get("pot")
-            if pot is not None and pot >= POT_MIN_LEARN:
-                log("both blocked; potential=%s -> learn 基本拳法" % pot)
-                if self.learn_cuff(st):
-                    self.stall = 0
-                    return
-            else:
-                log("both blocked; potential=%s insufficient; safe idle with supplies" % pot)
-            self.idle_until = self.clock() + IDLE_RECHECK
-            self.wield()
+            self.after_both_blocked(st)
             return
 
         if self.switch_logged != kind:
