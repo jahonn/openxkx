@@ -260,17 +260,26 @@ class Sustain:
         return out
 
     def look(self):
+        """Identify the current room.
+
+        A look reply can arrive after the wait and leave only the command
+        marker (seen 2026-12-28 14:45: the marker was logged as an unknown
+        room and the following move was treated as lost). Retry instead of
+        giving up on the first unrecognized reply. A later look discards the
+        late text and asks again.
+        """
+        last = ""
         for _ in range(3):
             out = self.send("look", wait=3.0, quiet=0.6)
             rid = room_of(out, self.room)
             if rid:
                 self.room = rid
                 return rid
-            if out.strip():
-                self.room = None
-                log("look: unknown room: %s" % out.strip().replace("\n", " | ")[:160])
-                return None
-            self.sleep(2)
+            last = out or ""
+            self.sleep(1)
+        if last.strip():
+            self.room = None
+            log("look: unknown room: %s" % last.strip().replace("\n", " | ")[:160])
         return None
 
     def hp(self):

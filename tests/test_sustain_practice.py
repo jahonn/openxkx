@@ -289,3 +289,28 @@ class BothBlockedTest(unittest.TestCase):
         s.after_both_blocked({"pot": 10})
         self.assertGreater(s.idle_until - clock.t, sp.SHORT_RETRY + 1)
         self.assertFalse(any(c.startswith("xue") for c in bot.cmds))
+
+
+class LookRetryTest(unittest.TestCase):
+    def test_command_marker_only_is_retried(self):
+        s, bot, clock = make()
+        replies = [">>> [2026-12-28 14:45:40] look\n", SLEEP_ROOM]
+
+        def send(cmd, wait=3.0, quiet=0.5):
+            bot.cmds.append(cmd)
+            return replies.pop(0)
+
+        bot.send = send
+        self.assertEqual(s.look(), "kefang_sleep")
+        self.assertEqual(bot.cmds, ["look", "look"])
+
+    def test_unrecognized_reply_retries_then_reports_unknown(self):
+        s, bot, clock = make()
+
+        def send(cmd, wait=3.0, quiet=0.5):
+            bot.cmds.append(cmd)
+            return "某处 -\n    没有收录的地方。\n> \n"
+
+        bot.send = send
+        self.assertIsNone(s.look())
+        self.assertEqual(bot.cmds.count("look"), 3)
