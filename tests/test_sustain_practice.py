@@ -314,3 +314,18 @@ class LookRetryTest(unittest.TestCase):
         bot.send = send
         self.assertIsNone(s.look())
         self.assertEqual(bot.cmds.count("look"), 3)
+
+
+class TreeRouteTest(unittest.TestCase):
+    def test_tree_route(self):
+        self.assertEqual(sp.room_of("乌鸦岭 -\n    这里明显的方向有 southwestdown 和 northeastdown。\n    樟树(Zhang shu)\n"), "wuya")
+        self.assertEqual(sp.room_of("山路 -\n    这里明显的方向有 southeast 和 northwestup。\n"), "shanlu_n")
+        self.assertEqual(sp.room_of("山路 -\n    这里明显的方向有 southwestup、northwest、westup 和 northeastdown。\n"), "shanlu_s")
+        self.assertEqual([c for c, _ in sp.find_route("kefang_sleep", "wuya")],
+                         ["w", "w", "n", "n", "n", "n", "nw", "sed", "se", "swu"])
+        self.assertEqual([c for c, _ in sp.find_route("wuya", "kefang_sleep")],
+                         ["ned", "nw", "nwu", "se", "s", "s", "s", "s", "e", "e"])
+
+    def test_neili_parsed(self):
+        st = sp.parse_hp("│【气血】 575     / 621      [100%]    │【内力】 817     / 1150    (+  25)  │")
+        self.assertEqual(st["neili"], 817)

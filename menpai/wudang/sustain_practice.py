@@ -67,6 +67,10 @@ ROOM_TITLES = {
     "qianyuan": "前院",
     "guiquan": "龟泉",
     "shifangtang": "十方堂",
+    "houyuan": "后院",
+    "houmen": "后门",
+    "nantian": "南天门",
+    "wuya": "乌鸦岭",
 }
 
 # Directed edges (verified in game logs).
@@ -89,6 +93,20 @@ EDGES = {
     ("guiquan", "qianyuan"): "w",
     ("zixiaodian", "shifangtang"): "s",
     ("shifangtang", "zixiaodian"): "n",
+    # 乌鸦岭樟树: cuff tree raises 基本拳法 from 80 without spending 潜能.
+    # Walked live 2026-12-28 21:05-21:06.
+    ("qianyuan", "houyuan"): "n",
+    ("houyuan", "qianyuan"): "s",
+    ("houyuan", "houmen"): "n",
+    ("houmen", "houyuan"): "s",
+    ("houmen", "nantian"): "nw",
+    ("nantian", "houmen"): "se",
+    ("nantian", "shanlu_n"): "sed",
+    ("shanlu_n", "nantian"): "nwu",
+    ("shanlu_n", "shanlu_s"): "se",
+    ("shanlu_s", "shanlu_n"): "nw",
+    ("shanlu_s", "wuya"): "swu",
+    ("wuya", "shanlu_s"): "ned",
 }
 
 
@@ -113,6 +131,7 @@ def parse_hp(text):
         "water": _last_int(r"【饮水】\s*(\d+)", text),
         "pot": _last_int(r"【潜能】\s*(\d+)", text),
         "qi": _last_int(r"【气血】\s*(\d+)", text),
+        "neili": _last_int(r"【内力】\s*(\d+)", text),
     }
 
 
@@ -128,7 +147,7 @@ def room_of(look_text, prev=None):
     if not titles:
         return None
     title = titles[-1]
-    m = re.findall(r"这里(?:明显的|唯一的)?出口有([^。]*)。", text)
+    m = re.findall(r"这里(?:明显的|唯一的)?(?:出口|方向)有([^。]*)。", text)
     ex = m[-1] if m else ""
     if title == "客房":
         if "大通铺" in text or ("west" in ex and "east" not in ex):
@@ -136,6 +155,12 @@ def room_of(look_text, prev=None):
         if "east" in ex and "west" not in ex:
             return "kefang_food"
         return prev if prev in ("kefang_sleep", "kefang_food") else None
+    if title == "山路":
+        if "southwestup" in ex:
+            return "shanlu_s"
+        if "northwestup" in ex and "southeast" in ex:
+            return "shanlu_n"
+        return None
     for rid, t in ROOM_TITLES.items():
         if t == title:
             return rid
@@ -513,6 +538,7 @@ class Sustain:
         pot_before = pot
         before = self.skills().get("cuff")
         last_cuff = self.last_skills.get("cuff")
+        failed_learn = False
         self.goto("zixiaodian")
         for i in range(LEARN_BATCHES):
             out = self.send("xue guxu for cuff 10", wait=3.0, quiet=0.5)
@@ -522,8 +548,12 @@ class Sustain:
             if "附近没有" in out or "没有这个人" in out:
                 log("learn: guxu not here")
                 break
-            if "太累了" in out:
-                self.send("yun regenerate", wait=2.0, quiet=0.4)
+            if "什么也没有学到" in out or "太累了" in out:
+                # 2026-12-28 20:53+: every xue said 什么也没有学到 but 切磋 still
+                # spent potential, and yun regenerate did not restore learning.
+                log("learn: stopped after 没有学到/太累了; not spending more potential this visit")
+                failed_learn = True
+                break
             hp = self.hp()
             if hp and hp["pot"] is not None and hp["pot"] < POT_MIN_LEARN:
                 log("learn: potential low (%s)" % hp["pot"])
@@ -532,12 +562,68 @@ class Sustain:
         hp = self.hp()
         pot_after = hp.get("pot") if hp else None
         outcome = learn_outcome(before, after, pot_before, pot_after, last_cuff)
+        if failed_learn and not (before is not None and after is not None and after > before + 0.005):
+            # Potential spent by failed 切磋 is not progress.
+            outcome = "none"
         log("learn cuff: %s -> %s pot=%s->%s outcome=%s" % (
             before if before is not None else last_cuff, after, pot_before, pot_after, outcome))
         if after is not None:
             self.last_skills["cuff"] = after
         self.goto("kefang_sleep")
         return outcome
+
+
+    def tree_cuff(self):
+        """Raise 基本拳法 at the 乌鸦岭樟树 with cuff tree. No potential cost.
+
+        Stops after a bounded session, when qi cannot be restored, or when
+        food/water is low. Returns to the guest room and rewields 青锋剑.
+        """
+        self.goto("wuya")
+        self.unwield()
+        hits = 0
+        progressed = 0
+        for _ in range(36):
+            st = self.hp() or {}
+            food, water = st.get("food"), st.get("water")
+            if (food is not None and food < FOOD_LOW) or (water is not None and water < WATER_LOW):
+                log("tree: supply low food=%s water=%s" % (food, water))
+                break
+            qi = st.get("qi")
+            neili = st.get("neili")
+            if qi is not None and qi < 180:
+                self.send("yun recover", wait=2.0, quiet=0.4)
+                st = self.hp() or {}
+                qi = st.get("qi")
+                neili = st.get("neili")
+                if qi is not None and qi < 180:
+                    log("tree: qi still low (%s); stopping hits" % qi)
+                    break
+            if neili is not None and neili < 220:
+                self.send("dazuo 80", wait=12.0, quiet=1.0)
+                self.sleep(8)
+                st = self.hp() or {}
+                neili = st.get("neili")
+                if neili is not None and neili < 80:
+                    log("tree: neili still low (%s); stopping hits" % neili)
+                    break
+            out = self.send("cuff tree", wait=2.5, quiet=0.4)
+            hits += 1
+            if "进步" in out:
+                progressed += 1
+            if "不能" in out and "树" in out:
+                log("tree: cuff tree refused: %s" % out.strip().splitlines()[-1][:80])
+                break
+            if "没有" in out and "樟树" not in out and "树" in out and "进步" not in out:
+                log("tree: no tree here")
+                break
+        lv = self.skills().get("cuff")
+        log("tree cuff: hits=%d progress_msgs=%d cuff=%s" % (hits, progressed, lv))
+        if lv is not None:
+            self.last_skills["cuff"] = lv
+        self.goto("kefang_sleep")
+        self.wield()
+        return lv
 
     def probe_cuff(self):
         """After learning, check whether 太极拳 is unlocked (one practice).
@@ -568,6 +654,16 @@ class Sustain:
         """Both skills blocked: learn 基本拳法, then decide whether to idle."""
         self.wield()
         pot = st.get("pot")
+        cuff_lv = self.last_skills.get("cuff")
+        if cuff_lv is None:
+            cuff_lv = (self.skills() or {}).get("cuff")
+        if cuff_lv is not None and cuff_lv >= 80:
+            log("both blocked; cuff=%s >= 80; cuff tree instead of spending potential (pot=%s)" % (cuff_lv, pot))
+            self.tree_cuff()
+            if self.probe_cuff():
+                return
+            log("tree practice has not yet unlocked 太极拳; cuff=%s" % self.last_skills.get("cuff"))
+            return
         if pot is None or pot < POT_MIN_LEARN:
             log("both blocked; potential=%s insufficient; safe idle with supplies" % pot)
             self.idle_until = self.clock() + IDLE_RECHECK
