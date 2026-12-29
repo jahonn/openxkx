@@ -63,6 +63,7 @@ BLOCK_TEXTS = ("需要提高基本功", "不能提升", "修为不够", "火候�
 # 「受限于天资，你的「太极拳」不能再提升了。」 does not contain 「不能提升」.
 CAP_TEXTS = ("受限于天资", "不能再提升")
 TIRED_TEXTS = ("精血不足", "体力不够", "气血不够", "太累")
+NO_NEILI_TEXTS = ("内力不够", "真气不够", "内力已经枯竭", "内力不足")
 OFFLINE_TEXTS = ("英文名字", "请输入密码", "connection closed", "重新连线", "Input 1 for GBK",
                  "not connected", "send failed")
 
@@ -502,7 +503,7 @@ class Sustain:
         Returns fresh levels, or all-None values if still unreadable (never a
         stale cache, so callers can tell fresh from unreadable).
         """
-        keys = ("cuff", "sword", "taiji-quan", "taiji-jian", "dodge", "force")
+        keys = ("cuff", "sword", "taiji-quan", "taiji-jian", "dodge", "tiyunzong", "force")
         for attempt in range(CHA_TRIES):
             gap = self.clock() - self.last_cha_ok
             if self.last_cha_ok and gap < CHA_GAP:
@@ -881,7 +882,7 @@ class Sustain:
                 if self.room != "kefang_sleep":
                     self.goto("kefang_sleep")
             regen = self.send("yun regenerate", wait=1.5, quiet=0.3)
-            if "内力不够" in regen or "真气不够" in regen:
+            if any(k in regen for k in NO_NEILI_TEXTS):
                 self.do_sleep()
                 self.send("yun regenerate", wait=1.5, quiet=0.3)
             out = self.send("du sword book for 12", wait=2.0, quiet=0.3)
@@ -938,7 +939,7 @@ class Sustain:
                 if self.room != "kefang_sleep":
                     self.goto("kefang_sleep")
             rec = self.send("yun recover", wait=1.5, quiet=0.3)
-            if "内力不够" in rec or "真气不够" in rec:
+            if any(k in rec for k in NO_NEILI_TEXTS):
                 self.do_sleep()
                 self.send("yun recover", wait=1.5, quiet=0.3)
             out = self.send("lian dodge 15", wait=2.5, quiet=0.4)
@@ -947,7 +948,7 @@ class Sustain:
                 return "blocked"
             if "获得了不少进步" in out or "梯云纵」进步了" in out:
                 saw_ok = True
-            if practice_tired(out) or "太累" in out or "体力不够" in out:
+            if practice_tired(out) or any(k in out for k in NO_NEILI_TEXTS):
                 self.do_sleep()
         after = (self.skills() or {}).get("tiyunzong")
         if after is not None:
@@ -984,17 +985,26 @@ class Sustain:
                     self.goto("kefang_sleep")
             rec = self.send("yun recover", wait=1.5, quiet=0.3)
             reg = self.send("yun regenerate", wait=1.5, quiet=0.3)
-            if any(k in (rec + reg) for k in ("内力不够", "真气不够")):
+            if any(k in (rec + reg) for k in NO_NEILI_TEXTS):
                 self.do_sleep()
                 self.send("yun recover", wait=1.5, quiet=0.3)
                 self.send("yun regenerate", wait=1.5, quiet=0.3)
             out = self.send("tuna 100", wait=10.0, quiet=1.2)
+            if "开始吐纳炼精" in out and not any(k in out for k in ("吐纳完毕", "睁开双眼", "精力上限增加")):
+                end = self.clock() + 20
+                while not any(k in out for k in ("吐纳完毕", "睁开双眼", "精力上限增加")) and self.clock() < end:
+                    self.sleep(1.5)
+                    chunk = self.bot.pull() if hasattr(self.bot, "pull") else ""
+                    if chunk:
+                        out += chunk
+                        if is_offline(chunk):
+                            raise Offline("tuna")
             if any(t in out for t in cap_texts):
                 log("tuna jingli: capped (%s)" % (out.strip().splitlines()[-1][:60] if out.strip() else ""))
                 return "capped"
             if "你的精力上限增加了" in out:
                 saw_gain = True
-            if any(k in out for k in ("身体状况太差", "精神不足", "精力不够", "太累")):
+            if any(k in out for k in ("身体状况太差", "精神不足", "精力不够", "太累")) or any(k in out for k in NO_NEILI_TEXTS):
                 self.do_sleep()
         hp_after = self.hp() or {}
         after = hp_after.get("max_jingli")
@@ -1016,7 +1026,7 @@ class Sustain:
                 outcome = self.study_sword_book()
                 if outcome in ("progress", "level_up"):
                     self.fallback_failures = 0
-                    after = self.hp()
+                    after = self.supply()
                     self.require_supplies(after)
                     log("free study fallback: %s; pot=%s -> %s" % (outcome, st.get("pot"), after.get("pot")))
                     return
@@ -1034,7 +1044,7 @@ class Sustain:
                 outcome = self.practice_dodge()
                 if outcome == "progress":
                     self.fallback_failures = 0
-                    after = self.hp()
+                    after = self.supply()
                     self.require_supplies(after)
                     log("free dodge fallback: progress; pot=%s -> %s" % (st.get("pot"), after.get("pot")))
                     return
@@ -1045,7 +1055,7 @@ class Sustain:
                 outcome = self.tuna_jingli()
                 if outcome == "progress":
                     self.fallback_failures = 0
-                    after = self.hp()
+                    after = self.supply()
                     self.require_supplies(after)
                     log("free tuna fallback: progress; max_jingli=%s pot=%s -> %s" % (
                         after.get("max_jingli"), st.get("pot"), after.get("pot")))

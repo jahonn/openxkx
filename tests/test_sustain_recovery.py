@@ -191,5 +191,61 @@ class GuardedPracticeTest(unittest.TestCase):
                 self.assertEqual(sp.conflicting_bots(d), [("sustain", 102)])
 
 
+    def test_fallback_resupplies_after_batch_instead_of_stopping(self):
+        s = self.make()
+        s.sword_book_capped = True
+        s.dodge_blocked = True
+        s.tuna_jingli = Mock(return_value="progress")
+        # Before batch: ok; after batch: supply() is called and returns refilled state.
+        s.supply = Mock(side_effect=[
+            {"food": 210, "water": 122, "pot": 477, "max_jingli": 259},
+            {"food": 280, "water": 420, "pot": 477, "max_jingli": 260},
+        ])
+        s.hp = Mock(return_value={"food": 208, "water": 116, "pot": 477, "max_jingli": 260})
+        with redirect_stdout(io.StringIO()):
+            s.cycle()
+        self.assertEqual(s.supply.call_count, 2)
+
+    def test_practice_dodge_sleeps_on_exhausted_neili(self):
+        s = self.make()
+        s.skills = Mock(side_effect=[{"tiyunzong": 66.87}, {"tiyunzong": 66.95}])
+        s.do_sleep = Mock(return_value=True)
+        s.send = Mock(side_effect=[
+            "( 你的内力已经枯竭，不能施用内功。)\n> ",
+            "你现在气力充沛。\n> ",
+            "你练习了十五次梯云纵，获得了不少进步。\n> ",
+        ] + ["你现在气力充沛。\n> ", "你练习了十五次梯云纵，获得了不少进步。\n> "] * 9)
+        with redirect_stdout(io.StringIO()):
+            outcome = s.practice_dodge()
+        self.assertEqual(outcome, "progress")
+        s.do_sleep.assert_called_once()
+
+    def test_tuna_jingli_waits_for_completion_chunk(self):
+        s = self.make()
+        s.hp = Mock(side_effect=[
+            {"food": 250, "water": 250, "pot": 477, "max_jingli": 260},
+            {"food": 248, "water": 246, "pot": 477, "max_jingli": 261},
+        ])
+        s.sleep = Mock()
+        s.clock = Mock(side_effect=list(range(0, 200)))
+        s.bot.pull = Mock(side_effect=[
+            "你吐纳完毕，睁开双眼，站了起来。\n你的精力上限增加了！！\n> ",
+        ] * 6)
+        s.send = Mock(side_effect=[
+            "你现在气力充沛。\n> ",
+            "你现在精力充沛。\n> ",
+            "你盘膝坐下，开始吐纳炼精。\n> ",
+        ] * 6)
+        with redirect_stdout(io.StringIO()):
+            outcome = s.tuna_jingli()
+        self.assertEqual(outcome, "progress")
+        self.assertEqual(s.bot.pull.call_count, 6)
+
+    def test_skills_reads_tiyunzong(self):
+        s = sp.Sustain(Mock())
+        s.send = Mock(return_value="□梯云纵(tiyunzong) │不足挂齿 │ 66.87/85 │\n")
+        lv = s.skills()
+        self.assertAlmostEqual(lv["tiyunzong"], 66.87)
+
 if __name__ == "__main__":
     unittest.main()
