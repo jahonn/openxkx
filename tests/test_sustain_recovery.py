@@ -90,12 +90,26 @@ class GuardedPracticeTest(unittest.TestCase):
         s.wield.assert_called()
         s.bot.send.assert_not_called()
 
-    def test_capped_book_stops(self):
+    def test_capped_book_enters_safe_idle(self):
         s = self.make()
         s.study_sword_book = Mock(return_value="capped")
-        with redirect_stdout(io.StringIO()), self.assertRaises(sp.SafeStop):
+        with redirect_stdout(io.StringIO()):
             s.cycle()
+        self.assertGreater(s.idle_until, 0)
+        self.assertTrue(s.cap_recheck)
         s.wield.assert_called()
+
+    def test_study_sword_book_recognizes_exp_cap(self):
+        s = self.make()
+        s.skills = Mock(return_value={"sword": 86.0})
+        s.send = Mock(side_effect=[
+            "你现在精力充沛。\n> ",
+            "你从身上拿出一本华山剑谱准备好好研读。\n受制于经验，你的基本剑法无法再行提升。\n> ",
+        ])
+        with redirect_stdout(io.StringIO()):
+            outcome = s.study_sword_book()
+        self.assertEqual(outcome, "capped")
+        self.assertEqual(s.send.call_count, 2)
 
     def test_two_batches_without_progress_stop(self):
         s = self.make()

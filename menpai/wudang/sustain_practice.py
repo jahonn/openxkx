@@ -860,7 +860,7 @@ class Sustain:
             before = self.last_skills.get("sword")
         missing_texts = ("你要读什么", "没有这本书", "找不到", "没有这样东西")
         cap_texts = (
-            "受限于天资", "不能再提升", "实战经验不足", "已经太浅了",
+            "受限于天资", "受制于经验", "不能再提升", "无法再行提升", "实战经验不足", "已经太浅了",
             "对你来说太深了", "无法再提高", "不再有任何收获", "无法领悟", "不能读",
         )
         saw_level_up = False
@@ -929,7 +929,11 @@ class Sustain:
             self.require_supplies(after)
             log("free study fallback: %s; pot=%s -> %s" % (outcome, st.get("pot"), after.get("pot")))
         elif outcome in ("capped", "missing"):
-            raise SafeStop("free study fallback ended: %s" % outcome)
+            log("free study fallback ended (%s); safe idle to maintain supplies and fullme (pot=%s)" % (
+                outcome, st.get("pot")))
+            self.idle_until = self.clock() + IDLE_RECHECK
+            self.cap_recheck = True
+            self.next_cap_check = 0.0
         else:
             self.fallback_failures += 1
             log("free study fallback: no verified progress (%d/2)" % self.fallback_failures)
