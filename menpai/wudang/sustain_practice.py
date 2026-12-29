@@ -54,6 +54,8 @@ FOOD_ITEMS = ("shanhu baicai", "furong huagu", "basi shanyao", "nuomi zhou")
 DRINK_ITEMS = ("qingshui hulu", "pot")
 
 BLOCK_TEXTS = ("需要提高基本功", "不能提升", "修为不够", "火候不够", "不能练习", "无法再提高")
+# 「受限于天资，你的「太极拳」不能再提升了。」 does not contain 「不能提升」.
+CAP_TEXTS = ("受限于天资", "不能再提升")
 TIRED_TEXTS = ("精血不足", "体力不够", "气血不够", "太累")
 OFFLINE_TEXTS = ("英文名字", "请输入密码", "connection closed", "重新连线", "Input 1 for GBK",
                  "not connected", "send failed")
@@ -224,8 +226,13 @@ def learn_outcome(before, after, pot_before, pot_after, last_cuff=None):
     return "unknown"
 
 
+def practice_capped(text):
+    return any(k in (text or "") for k in CAP_TEXTS)
+
+
 def practice_blocked(text):
-    return any(k in (text or "") for k in BLOCK_TEXTS)
+    text = text or ""
+    return practice_capped(text) or any(k in text for k in BLOCK_TEXTS)
 
 
 def practice_tired(text):
@@ -258,6 +265,10 @@ class Sustain:
         self.room = None
         self.cuff_blocked = False
         self.sword_blocked = False
+        self.cuff_capped = False
+        self.sword_capped = False
+        self.last_capped = False
+        self.cap_recheck = False
         self.last_levels = {}
         self.stall = 0
         self.cycles = 0
@@ -512,6 +523,7 @@ class Sustain:
             log("wield for 太极剑法: %s" % out.strip().splitlines()[-1][:40] if out.strip() else "?")
             cmd, sid = "lian sword 15", "taiji-jian"
         blocked = False
+        self.last_capped = False
         for _ in range(6):
             out = self.send(cmd, wait=3.0, quiet=0.5)
             if "必须空手" in out:
@@ -524,6 +536,7 @@ class Sustain:
                 lines = [l.strip() for l in out.splitlines() if practice_blocked(l)]
                 log("BLOCK %s: %s" % (sid, lines[-1:]))
                 blocked = True
+                self.last_capped = practice_capped(out)
                 break
             if practice_tired(out):
                 break
@@ -650,8 +663,73 @@ class Sustain:
         self.switch_logged = "cuff"
         return True
 
+    def learn_sword(self, st):
+        """Raise 基本剑法 from 谷虚道长 when 太极剑法 needs a higher basic sword."""
+        pot = st.get("pot") if st else None
+        if pot is None or pot < POT_MIN_LEARN:
+            return "none"
+        pot_before = pot
+        before = self.skills().get("sword")
+        self.goto("zixiaodian")
+        for i in range(LEARN_BATCHES):
+            out = self.send("xue guxu for sword 10", wait=3.0, quiet=0.5)
+            if "潜能已经发挥到极限" in out or "没有办法再成长" in out:
+                log("learn sword: potential exhausted")
+                break
+            if "附近没有" in out or "没有这个人" in out:
+                log("learn sword: guxu not here")
+                break
+            if "什么也没有学到" in out or "太累了" in out:
+                log("learn sword: stopped after 没有学到/太累了; sleep before more learning")
+                break
+            hp = self.hp()
+            if hp and hp["pot"] is not None and hp["pot"] < POT_MIN_LEARN:
+                log("learn sword: potential low (%s)" % hp["pot"])
+                break
+        after = self.skills().get("sword")
+        hp = self.hp()
+        pot_after = hp.get("pot") if hp else None
+        outcome = "progress" if (before is not None and after is not None and after > before + 0.005) else "none"
+        log("learn sword: %s -> %s pot=%s->%s outcome=%s" % (before, after, pot_before, pot_after, outcome))
+        if after is not None:
+            self.last_skills["sword"] = after
+        self.goto("kefang_sleep")
+        self.wield()
+        return outcome
+
     def after_both_blocked(self, st):
-        """Both skills blocked: learn 基本拳法, then decide whether to idle."""
+        """Both skills blocked: learn the basic skill that is actually limiting."""
+        if self.cap_recheck:
+            self.cap_recheck = False
+            self.cuff_blocked = False
+            self.sword_blocked = False
+            self.cuff_capped = False
+            self.sword_capped = False
+            log("recheck after talent cap; retrying practice")
+            return
+        if self.cuff_capped and self.sword_capped:
+            log("both capped by 天资; safe idle, not spending potential (pot=%s)" % (st.get("pot") if st else None))
+            self.idle_until = self.clock() + IDLE_RECHECK
+            self.cap_recheck = True
+            self.wield()
+            return
+        if self.sword_blocked and not self.sword_capped and self.cuff_capped:
+            pot = st.get("pot") if st else None
+            if pot is None or pot < POT_MIN_LEARN:
+                log("太极剑法 needs 基本剑法; potential=%s insufficient; safe idle" % pot)
+                self.idle_until = self.clock() + IDLE_RECHECK
+                self.wield()
+                return
+            log("太极剑法 needs 基本剑法; potential=%s -> learn 基本剑法" % pot)
+            outcome = self.learn_sword(st)
+            if outcome == "progress":
+                self.sword_blocked = False
+                self.stall = 0
+                log("基本剑法 rose; retry 太极剑法")
+            else:
+                log("基本剑法 learning outcome=%s; retry later" % outcome)
+                self.idle_until = self.clock() + SHORT_RETRY
+            return
         self.wield()
         pot = st.get("pot")
         cuff_lv = self.last_skills.get("cuff")
@@ -738,8 +816,10 @@ class Sustain:
         if blocked:
             if kind == "cuff":
                 self.cuff_blocked = True
+                self.cuff_capped = self.last_capped
             else:
                 self.sword_blocked = True
+                self.sword_capped = self.last_capped
         prev = self.last_levels.get(sid)
         if lv is not None:
             if prev is not None and lv <= prev and not blocked:

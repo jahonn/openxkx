@@ -66,6 +66,9 @@ class DecisionTest(unittest.TestCase):
         self.assertTrue(sp.practice_blocked("你需要提高基本功，不然练得再多也没有用"))
         self.assertTrue(sp.practice_blocked("你的太极拳修为不够，不能提升太极剑法。"))
         self.assertFalse(sp.practice_blocked("你的精血不足，无法练习「太极拳」。"))
+        self.assertTrue(sp.practice_blocked("受限于天资，你的「太极拳」不能再提升了。"))
+        self.assertTrue(sp.practice_capped("受限于天资，你的「太极拳」不能再提升了。"))
+        self.assertFalse(sp.practice_capped("你需要提高基本功，不然练得再多也没有用。"))
         self.assertTrue(sp.practice_tired("你的精血不足，无法练习「太极拳」。"))
 
     def test_offline(self):
