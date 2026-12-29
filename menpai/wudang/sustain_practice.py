@@ -15,14 +15,17 @@ Keeps training between hourly inspections instead of exiting when a skill caps:
     water low: drink carried water, otherwise drink at 龟泉 and restock
     清水葫芦 in 膳房 (龟泉 cannot fill containers);
   * always re-wield 青锋剑 when idle/stopping;
-  * never reconnects or logs in itself: while offline it waits for the existing
-    reconnect (chain_watch keepalive);
+  * when offline, reconnects and logs in through the existing mud.py daemon
+    (never restarts that daemon); gives up after bounded failed attempts;
+  * when both martial skills reach the talent cap, continues free reading of
+    the carried 华山剑谱 and stops safely when that no longer progresses;
   * never sends quest commands; backs off instead of spinning on errors or
     no progress.
 
 Stop file: sustain.stop in the data dir. Single instance via sustain.lock.
 """
 import fcntl
+import json
 import signal
 import os
 import re
@@ -267,6 +270,134 @@ class Lost(Exception):
     pass
 
 
+class SafeStop(Exception):
+    pass
+
+
+class Reconnect:
+    """Recover login through the existing daemon only; never restart it."""
+
+    def __init__(self, bot, control=None, account_path=None, sleep=time.sleep):
+        if control is None:
+            from base.bot import ctl
+            control = ctl
+        self.bot = bot
+        self.ctl = control
+        self.account_path = account_path or os.path.join(BASE_DIR, "account.json")
+        self.sleep = sleep
+        self.pending = False
+        self.failures = 0
+
+    def send(self, line, secret=False):
+        r = self.ctl({"op": "send", "lines": [line], "secret": secret, "gap": 0})
+        if not r or not r.get("ok"):
+            raise Offline("reconnect send failed")
+
+    def attempt(self):
+        """Return 'ok', 'retry' or 'fatal'."""
+        try:
+            if not self.bot.daemon_alive():
+                log("reconnect: existing mud.py daemon is not running; stopping")
+                return "fatal"
+            st = self.ctl({"op": "status"}, 5)
+            if st.get("connected") and not self.pending:
+                return "ok"
+            with open(self.account_path, encoding="utf-8") as f:
+                acc = json.load(f)
+            self.pending = True
+            self.bot.pull()
+            r = self.ctl({"op": "reconnect"})
+            if not r or not r.get("ok"):
+                log("reconnect: daemon could not connect")
+                return self.failed()
+            banner = self.bot.wait_output(10, until="您的英文名字")
+            if "您的英文名字" not in banner:
+                log("reconnect: no login name prompt")
+                return self.failed()
+            self.send(acc["id"])
+            out = self.bot.wait_output(8, until="输入密码")
+            if "输入密码" not in out:
+                log("reconnect: no password prompt; credentials not sent")
+                return self.failed()
+            self.send(acc["password"], secret=True)
+            out = self.bot.wait_output(10, until="重新连线完毕|连线进入|密码错误|MXP|\\(y/n\\)|是否")
+            if "密码错误" in out:
+                log("reconnect: password rejected; stopping")
+                return "fatal"
+            if re.search(r"\(y/n\)", out) and not re.search("连线完毕|连线进入", out):
+                if re.search("已经连线|已连线|赶出去|重新连线|重新连接", out):
+                    self.send("y")
+                    out = self.bot.wait_output(6, until="连线完毕|连线进入|MXP")
+                else:
+                    log("reconnect: unknown confirmation prompt; stopping")
+                    return "fatal"
+            if "MXP" in out or "<SUPPORT>" in out:
+                self.send("")
+                out += self.bot.wait_output(4)
+            for _ in range(3):
+                self.send("look")
+                v = self.bot.wait_output(5, until="出口|这里|英文名字|输入密码")
+                if room_of(v):
+                    self.pending = False
+                    self.failures = 0
+                    self.bot.disconnected = False
+                    log("reconnect: login verified in game")
+                    return "ok"
+                if "密码错误" in v:
+                    return "fatal"
+                if "您的英文名字" in v or "请输入密码" in v:
+                    break
+                if "睡" in v or "昏迷" in v or getattr(self.bot, "asleep", False):
+                    self.bot.wait_output(40, until="醒来")
+                self.sleep(2)
+            # The character may have reconnected into an unknown room. A fresh
+            # hp response still verifies login; the normal loop then stops if lost.
+            if self.bot.connected():
+                self.send("hp")
+                v = self.bot.wait_output(5, until="【状态】")
+                if parse_hp(v)["pot"] is not None and "英文名字" not in v:
+                    self.pending = False
+                    self.failures = 0
+                    self.bot.disconnected = False
+                    log("reconnect: login verified by hp")
+                    return "ok"
+            return self.failed()
+        except SafeStop:
+            raise
+        except Exception as e:
+            # Do not print exception contents: never risk exposing credentials.
+            log("reconnect: error %s" % type(e).__name__)
+            return self.failed()
+
+    def failed(self):
+        self.failures += 1
+        log("reconnect: failed attempt %d/3" % self.failures)
+        return "fatal" if self.failures >= 3 else "retry"
+
+
+def conflicting_bots(proc_root="/proc"):
+    """Find other trainers controlling the same data directory."""
+    from common.chain_watch import running_bots
+    found = running_bots(proc_root=proc_root, exclude_pid=os.getpid())
+    conflicts = []
+    for kind, pids in found.items():
+        for pid in pids:
+            try:
+                with open(os.path.join(proc_root, str(pid), "environ"), "rb") as f:
+                    env = f.read().split(b"\0")
+                other = next((e.split(b"=", 1)[1].decode() for e in env
+                              if e.startswith(b"OPENXKX_DIR=")), None)
+                if other is None:
+                    other = os.readlink(os.path.join(proc_root, str(pid), "cwd"))
+            except OSError:
+                if not os.path.exists(os.path.join(proc_root, str(pid))):
+                    continue
+                other = BASE_DIR
+            if os.path.realpath(other) == os.path.realpath(BASE_DIR):
+                conflicts.append((kind, pid))
+    return conflicts
+
+
 class Sustain:
     def __init__(self, bot, clock=time.time, sleep=time.sleep):
         self.bot = bot
@@ -289,9 +420,17 @@ class Sustain:
         self.last_cha_ok = 0.0
         self.learn_unknown = 0
         self.learn_fail = 0
+        self.guarded = False
+        self.fallback_failures = 0
+        self.next_cap_check = 0.0
 
     # ---- io
     def send(self, cmd, wait=3.0, quiet=0.5):
+        if self.guarded:
+            conflicts = conflicting_bots()
+            if conflicts:
+                self.conflict = True
+                raise SafeStop("another trainer is controlling this account: %s" % conflicts)
         out = self.bot.send(cmd, wait=wait, quiet=quiet) or ""
         if not online(self.bot):
             raise Offline(cmd)
@@ -344,6 +483,8 @@ class Sustain:
                 self.sleep(HP_GAP)
             else:
                 self.sleep(2)
+        if self.guarded:
+            return None
         return getattr(self, "last_hp_state", None)
 
     def skills(self):
@@ -724,9 +865,13 @@ class Sustain:
         )
         saw_level_up = False
         saw_study_ok = False
-        for _ in range(STUDY_SWORD_BATCHES):
+        for index in range(STUDY_SWORD_BATCHES):
             if os.path.exists(STOP_PATH):
                 break
+            if getattr(self, "fallback_active", False) and index > 0 and index % 5 == 0:
+                self.require_supplies(self.supply())
+                if self.room != "kefang_sleep":
+                    self.goto("kefang_sleep")
             regen = self.send("yun regenerate", wait=1.5, quiet=0.3)
             if "内力不够" in regen or "真气不够" in regen:
                 self.do_sleep()
@@ -759,6 +904,40 @@ class Sustain:
         log("study sword book: %s -> %s (none)" % (before, after))
         return "none"
 
+    def require_supplies(self, st):
+        if not st or st.get("food") is None or st.get("water") is None:
+            raise SafeStop("cannot verify food/water")
+        if st["food"] < FOOD_LOW or st["water"] < WATER_LOW:
+            raise SafeStop("food/water still low after resupply (food=%s water=%s)" % (
+                st["food"], st["water"]))
+
+    def fallback_study(self, st):
+        """Free progress after both special skills hit their experience/talent cap."""
+        self.require_supplies(st)
+        if not self.next_cap_check:
+            self.next_cap_check = self.clock() + IDLE_RECHECK
+        log("both capped by 天资; continue free 华山剑谱 study (pot=%s)" % st.get("pot"))
+        self.fallback_active = True
+        try:
+            outcome = self.study_sword_book()
+        finally:
+            self.fallback_active = False
+        self.wield()
+        if outcome in ("progress", "level_up"):
+            self.fallback_failures = 0
+            after = self.hp()
+            self.require_supplies(after)
+            log("free study fallback: %s; pot=%s -> %s" % (outcome, st.get("pot"), after.get("pot")))
+        elif outcome in ("capped", "missing"):
+            raise SafeStop("free study fallback ended: %s" % outcome)
+        else:
+            self.fallback_failures += 1
+            log("free study fallback: no verified progress (%d/2)" % self.fallback_failures)
+            if self.fallback_failures >= 2:
+                raise SafeStop("free study fallback: consecutive no progress")
+        if os.path.exists(STOP_PATH):
+            raise SafeStop("stop file requested")
+
     def after_both_blocked(self, st):
         """Both skills blocked: learn the basic skill that is actually limiting."""
         if self.cap_recheck:
@@ -770,6 +949,9 @@ class Sustain:
             log("recheck after talent cap; retrying practice")
             return
         if self.cuff_capped and self.sword_capped:
+            if self.guarded:
+                self.fallback_study(st)
+                return
             log("both capped by 天资; safe idle, not spending potential (pot=%s)" % (st.get("pot") if st else None))
             self.idle_until = self.clock() + IDLE_RECHECK
             self.cap_recheck = True
@@ -863,7 +1045,15 @@ class Sustain:
         if self.verify_supply:
             self.verify_supply = False
             log("verify: running supply route once")
-            self.supply(force=True)
+            st = self.supply(force=True)
+        if self.guarded:
+            self.require_supplies(st)
+            if self.cuff_capped and self.sword_capped and self.next_cap_check:
+                if self.clock() >= self.next_cap_check:
+                    self.next_cap_check = 0.0
+                    self.cuff_blocked = self.sword_blocked = False
+                    self.cuff_capped = self.sword_capped = False
+                    log("recheck after talent cap; retrying practice")
 
         kind = choose_practice(self.cuff_blocked, self.sword_blocked)
         if kind is None:
@@ -900,8 +1090,10 @@ class Sustain:
         """Both skills blocked and no potential: stay safe, keep supplies."""
         if self.look() != "kefang_sleep":
             self.goto("kefang_sleep")
-        self.supply()
+        supplied = self.supply()
         self.wield()
+        if self.guarded:
+            self.require_supplies(supplied)
         st = self.hp() or {}
         log("idle: food=%s water=%s pot=%s" % (st.get("food"), st.get("water"), st.get("pot")))
         # Do not clear idle_until here: if learning failed while potential looked
@@ -932,6 +1124,8 @@ def main():
 
     bot = Bot(min_gap=0.8, quiet=0.5, auto_reconnect=False)
     s = Sustain(bot)
+    s.guarded = True
+    recovery = Reconnect(bot)
     s.verify_supply = "--verify-supply" in sys.argv
     log("=== SUSTAIN START pid=%d verify_supply=%s ===" % (os.getpid(), s.verify_supply))
 
@@ -942,14 +1136,21 @@ def main():
     errors = 0
     try:
         while not os.path.exists(STOP_PATH):
-            if not online(bot):
-                if not was_offline:
-                    log("offline: waiting for existing reconnect")
+            if not online(bot) or recovery.pending:
                 was_offline = True
-                time.sleep(OFFLINE_WAIT)
+                conflicts = conflicting_bots()
+                if conflicts:
+                    s.conflict = True
+                    raise SafeStop("another trainer is controlling this account: %s" % conflicts)
+                log("offline: reconnecting through existing mud.py daemon")
+                result = recovery.attempt()
+                if result == "fatal":
+                    raise SafeStop("automatic reconnect failed")
+                if result != "ok":
+                    time.sleep(OFFLINE_WAIT * max(1, recovery.failures))
                 continue
             if was_offline:
-                log("back online (existing reconnect)")
+                log("back online")
                 was_offline = False
                 s.room = None
                 time.sleep(5)
@@ -966,9 +1167,10 @@ def main():
                     s.cycle()
                 errors = 0
                 if s.stall >= 6:
-                    log("no progress for %d practices; backing off 10 min" % s.stall)
-                    s.stall = 0
-                    time.sleep(600)
+                    raise SafeStop("no progress for %d practices" % s.stall)
+            except SafeStop as e:
+                log("safe stop: %s" % e)
+                break
             except Offline:
                 if not was_offline:
                     log("offline during command: waiting for existing reconnect")
@@ -977,17 +1179,27 @@ def main():
             except Lost as e:
                 errors += 1
                 log("lost: %s (errors=%d)" % (e, errors))
+                if errors >= 3:
+                    log("safe stop: repeated lost/unreadable state")
+                    break
                 time.sleep(min(600, 30 * errors))
             except Exception as e:
                 errors += 1
                 log("error %s: %s (errors=%d)" % (type(e).__name__, str(e)[:120], errors))
+                if errors >= 3:
+                    log("safe stop: repeated errors")
+                    break
                 time.sleep(min(600, 30 * errors))
     except KeyboardInterrupt:
         log("signal received; stopping")
     finally:
         try:
-            if online(bot):
-                s.wield()
+            if online(bot) and not recovery.pending and not getattr(s, "conflict", False):
+                # Restore supplies/rest if the character fell asleep or the game
+                # ignores commands; always attempt to leave 青锋剑 equipped.
+                out = s.wield()
+                if not any(t in out for t in ("装备", "装备著", "拿起", "握住")):
+                    log("final wield reply: %s" % out.strip().replace("\n", " | ")[-160:])
                 log("final: rewield qingfeng sword")
         except Exception:
             pass
