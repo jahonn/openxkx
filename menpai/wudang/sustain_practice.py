@@ -715,20 +715,10 @@ class Sustain:
             return
         if self.sword_blocked and not self.sword_capped and self.cuff_capped:
             pot = st.get("pot") if st else None
-            if pot is None or pot < POT_MIN_LEARN:
-                log("太极剑法 needs 基本剑法; potential=%s insufficient; safe idle" % pot)
-                self.idle_until = self.clock() + IDLE_RECHECK
-                self.wield()
-                return
-            log("太极剑法 needs 基本剑法; potential=%s -> learn 基本剑法" % pot)
-            outcome = self.learn_sword(st)
-            if outcome == "progress":
-                self.sword_blocked = False
-                self.stall = 0
-                log("基本剑法 rose; retry 太极剑法")
-            else:
-                log("基本剑法 learning outcome=%s; retry later" % outcome)
-                self.idle_until = self.clock() + SHORT_RETRY
+            log("太极剑法 needs 基本剑法; safe idle without spending potential (pot=%s)" % pot)
+            self.idle_until = self.clock() + IDLE_RECHECK
+            self.cap_recheck = True
+            self.wield()
             return
         self.wield()
         pot = st.get("pot")

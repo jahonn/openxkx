@@ -81,6 +81,22 @@ class DecisionTest(unittest.TestCase):
             self.assertNotIn('"' + bad, src)
 
 
+
+    def test_cuff_capped_sword_blocked_does_not_spend_potential(self):
+        clock = FakeClock()
+        clock.t = 1000.0
+        bot = FakeBot(clock)
+        s = sp.Sustain(bot=bot, clock=clock)
+        s.cuff_blocked = True
+        s.cuff_capped = True
+        s.sword_blocked = True
+        s.sword_capped = False
+        s.after_both_blocked({"pot": 1200, "food": 200, "water": 200})
+        self.assertFalse(any("xue guxu for sword" in c for c in bot.cmds))
+        self.assertTrue(s.cap_recheck)
+        self.assertGreater(s.idle_until, 1000.0)
+
+
 if __name__ == "__main__":
     unittest.main()
 
