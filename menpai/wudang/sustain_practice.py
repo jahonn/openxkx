@@ -45,6 +45,8 @@ WATER_LOW = 120
 POT_MIN_LEARN = 30          # below this, do not try to learn
 LEARN_BATCHES = 6           # xue ... 10 per batch, per learning visit
 STUDY_SWORD_BATCHES = 15    # du sword book for 12 per batch (zero potential)
+DODGE_BATCHES = 10          # lian dodge 15 per batch (zero potential)
+TUNA_BATCHES = 6            # tuna 100 per batch (zero potential)
 IDLE_RECHECK = 15 * 60      # both blocked & no potential: recheck interval
 CHA_GAP = 12.0              # cha/skills share a throttle (「你不是刚查看过吗？」) of up to ~11 s
 CHA_TRIES = 4
@@ -146,6 +148,9 @@ def parse_hp(text):
         "pot": _last_int(r"【潜能】\s*(\d+)", plain),
         "qi": _last_int(r"【气血】\s*(\d+)", plain),
         "neili": _last_int(r"【内力】\s*(\d+)", plain),
+        "max_jingli": _last_int(r"【精力】\s*\d+\s*/\s*(\d+)", plain),
+        "max_neili": _last_int(r"【内力】\s*\d+\s*/\s*(\d+)", plain),
+        "max_qi": _last_int(r"【气血】\s*\d+\s*/\s*(\d+)", plain),
     }
 
 
@@ -423,6 +428,9 @@ class Sustain:
         self.guarded = False
         self.fallback_failures = 0
         self.next_cap_check = 0.0
+        self.sword_book_capped = False
+        self.dodge_blocked = False
+        self.tuna_capped = False
 
     # ---- io
     def send(self, cmd, wait=3.0, quiet=0.5):
@@ -911,34 +919,147 @@ class Sustain:
             raise SafeStop("food/water still low after resupply (food=%s water=%s)" % (
                 st["food"], st["water"]))
 
+    def practice_dodge(self):
+        """Practice 梯云纵 (lian dodge) in 客房 without spending potential."""
+        if self.room != "kefang_sleep":
+            if self.look() != "kefang_sleep":
+                if self.room is None:
+                    raise Lost("not in known safe room")
+                self.goto("kefang_sleep")
+        before = (self.skills() or {}).get("tiyunzong")
+        if before is None:
+            before = self.last_skills.get("tiyunzong")
+        saw_ok = False
+        for index in range(DODGE_BATCHES):
+            if os.path.exists(STOP_PATH):
+                break
+            if getattr(self, "fallback_active", False) and index > 0 and index % 5 == 0:
+                self.require_supplies(self.supply())
+                if self.room != "kefang_sleep":
+                    self.goto("kefang_sleep")
+            rec = self.send("yun recover", wait=1.5, quiet=0.3)
+            if "内力不够" in rec or "真气不够" in rec:
+                self.do_sleep()
+                self.send("yun recover", wait=1.5, quiet=0.3)
+            out = self.send("lian dodge 15", wait=2.5, quiet=0.4)
+            if practice_blocked(out) or practice_capped(out):
+                log("practice dodge: blocked/capped (%s)" % (out.strip().splitlines()[-1][:60] if out.strip() else ""))
+                return "blocked"
+            if "获得了不少进步" in out or "梯云纵」进步了" in out:
+                saw_ok = True
+            if practice_tired(out) or "太累" in out or "体力不够" in out:
+                self.do_sleep()
+        after = (self.skills() or {}).get("tiyunzong")
+        if after is not None:
+            self.last_skills["tiyunzong"] = after
+        if before is not None and after is not None and after > before + 0.005:
+            log("practice dodge: tiyunzong %s -> %s (progress)" % (before, after))
+            return "progress"
+        if saw_ok and (before is None or after is None):
+            log("practice dodge: tiyunzong %s -> %s (progress via text)" % (before, after))
+            return "progress"
+        log("practice dodge: tiyunzong %s -> %s (none)" % (before, after))
+        return "none"
+
+    def tuna_jingli(self):
+        """Raise max 精力 via 吐纳 (tuna) in 客房 without spending potential."""
+        if self.room != "kefang_sleep":
+            if self.look() != "kefang_sleep":
+                if self.room is None:
+                    raise Lost("not in known safe room")
+                self.goto("kefang_sleep")
+        hp_before = self.hp() or {}
+        before = hp_before.get("max_jingli")
+        cap_texts = (
+            "精力修为似乎已经达到了瓶颈", "精力上限已经达到", "不能再增加",
+            "受限于天资", "受制于经验", "已经达到上限",
+        )
+        saw_gain = False
+        for index in range(TUNA_BATCHES):
+            if os.path.exists(STOP_PATH):
+                break
+            if getattr(self, "fallback_active", False) and index > 0 and index % 3 == 0:
+                self.require_supplies(self.supply())
+                if self.room != "kefang_sleep":
+                    self.goto("kefang_sleep")
+            rec = self.send("yun recover", wait=1.5, quiet=0.3)
+            reg = self.send("yun regenerate", wait=1.5, quiet=0.3)
+            if any(k in (rec + reg) for k in ("内力不够", "真气不够")):
+                self.do_sleep()
+                self.send("yun recover", wait=1.5, quiet=0.3)
+                self.send("yun regenerate", wait=1.5, quiet=0.3)
+            out = self.send("tuna 100", wait=10.0, quiet=1.2)
+            if any(t in out for t in cap_texts):
+                log("tuna jingli: capped (%s)" % (out.strip().splitlines()[-1][:60] if out.strip() else ""))
+                return "capped"
+            if "你的精力上限增加了" in out:
+                saw_gain = True
+            if any(k in out for k in ("身体状况太差", "精神不足", "精力不够", "太累")):
+                self.do_sleep()
+        hp_after = self.hp() or {}
+        after = hp_after.get("max_jingli")
+        if saw_gain or (before is not None and after is not None and after > before):
+            log("tuna jingli: max_jingli %s -> %s (progress)" % (before, after))
+            return "progress"
+        log("tuna jingli: max_jingli %s -> %s (none)" % (before, after))
+        return "none"
+
     def fallback_study(self, st):
         """Free progress after both special skills hit their experience/talent cap."""
         self.require_supplies(st)
         if not self.next_cap_check:
             self.next_cap_check = self.clock() + IDLE_RECHECK
-        log("both capped by 天资; continue free 华山剑谱 study (pot=%s)" % st.get("pot"))
         self.fallback_active = True
         try:
-            outcome = self.study_sword_book()
-        finally:
-            self.fallback_active = False
-        self.wield()
-        if outcome in ("progress", "level_up"):
-            self.fallback_failures = 0
-            after = self.hp()
-            self.require_supplies(after)
-            log("free study fallback: %s; pot=%s -> %s" % (outcome, st.get("pot"), after.get("pot")))
-        elif outcome in ("capped", "missing"):
-            log("free study fallback ended (%s); safe idle to maintain supplies and fullme (pot=%s)" % (
-                outcome, st.get("pot")))
+            if not self.sword_book_capped:
+                log("both capped by 天资; continue free 华山剑谱 study (pot=%s)" % st.get("pot"))
+                outcome = self.study_sword_book()
+                if outcome in ("progress", "level_up"):
+                    self.fallback_failures = 0
+                    after = self.hp()
+                    self.require_supplies(after)
+                    log("free study fallback: %s; pot=%s -> %s" % (outcome, st.get("pot"), after.get("pot")))
+                    return
+                if outcome in ("capped", "missing"):
+                    self.sword_book_capped = True
+                    log("free study fallback ended (%s); checking free dodge/tuna fallbacks" % outcome)
+                else:
+                    self.fallback_failures += 1
+                    log("free study fallback: no verified progress (%d/2)" % self.fallback_failures)
+                    if self.fallback_failures >= 2:
+                        raise SafeStop("free study fallback: consecutive no progress")
+                    return
+
+            if not self.dodge_blocked:
+                outcome = self.practice_dodge()
+                if outcome == "progress":
+                    self.fallback_failures = 0
+                    after = self.hp()
+                    self.require_supplies(after)
+                    log("free dodge fallback: progress; pot=%s -> %s" % (st.get("pot"), after.get("pot")))
+                    return
+                self.dodge_blocked = True
+                log("free dodge fallback ended (%s); checking free tuna fallback" % outcome)
+
+            if not self.tuna_capped:
+                outcome = self.tuna_jingli()
+                if outcome == "progress":
+                    self.fallback_failures = 0
+                    after = self.hp()
+                    self.require_supplies(after)
+                    log("free tuna fallback: progress; max_jingli=%s pot=%s -> %s" % (
+                        after.get("max_jingli"), st.get("pot"), after.get("pot")))
+                    return
+                self.tuna_capped = True
+                log("free tuna fallback ended (%s); entering safe idle" % outcome)
+
+            log("all free fallbacks ended; safe idle to maintain supplies and fullme (pot=%s)" % st.get("pot"))
             self.idle_until = self.clock() + IDLE_RECHECK
             self.cap_recheck = True
             self.next_cap_check = 0.0
-        else:
-            self.fallback_failures += 1
-            log("free study fallback: no verified progress (%d/2)" % self.fallback_failures)
-            if self.fallback_failures >= 2:
-                raise SafeStop("free study fallback: consecutive no progress")
+        finally:
+            self.fallback_active = False
+            self.wield()
         if os.path.exists(STOP_PATH):
             raise SafeStop("stop file requested")
 
@@ -950,6 +1071,9 @@ class Sustain:
             self.sword_blocked = False
             self.cuff_capped = False
             self.sword_capped = False
+            self.sword_book_capped = False
+            self.dodge_blocked = False
+            self.tuna_capped = False
             log("recheck after talent cap; retrying practice")
             return
         if self.cuff_capped and self.sword_capped:
@@ -1057,6 +1181,7 @@ class Sustain:
                     self.next_cap_check = 0.0
                     self.cuff_blocked = self.sword_blocked = False
                     self.cuff_capped = self.sword_capped = False
+                    self.sword_book_capped = self.dodge_blocked = self.tuna_capped = False
                     log("recheck after talent cap; retrying practice")
 
         kind = choose_practice(self.cuff_blocked, self.sword_blocked)

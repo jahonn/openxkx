@@ -90,14 +90,59 @@ class GuardedPracticeTest(unittest.TestCase):
         s.wield.assert_called()
         s.bot.send.assert_not_called()
 
-    def test_capped_book_enters_safe_idle(self):
+    def test_capped_book_falls_back_to_dodge_then_tuna_then_idle(self):
         s = self.make()
         s.study_sword_book = Mock(return_value="capped")
+        s.practice_dodge = Mock(return_value="progress")
+        s.tuna_jingli = Mock(return_value="progress")
+        with redirect_stdout(io.StringIO()):
+            s.cycle()
+        s.practice_dodge.assert_called_once()
+        s.tuna_jingli.assert_not_called()
+        self.assertEqual(s.idle_until, 0.0)
+        self.assertTrue(s.sword_book_capped)
+
+        s.practice_dodge = Mock(return_value="blocked")
+        with redirect_stdout(io.StringIO()):
+            s.cycle()
+        s.tuna_jingli.assert_called_once()
+        self.assertEqual(s.idle_until, 0.0)
+        self.assertTrue(s.dodge_blocked)
+
+        s.tuna_jingli = Mock(return_value="capped")
         with redirect_stdout(io.StringIO()):
             s.cycle()
         self.assertGreater(s.idle_until, 0)
         self.assertTrue(s.cap_recheck)
+        self.assertTrue(s.tuna_capped)
         s.wield.assert_called()
+
+    def test_practice_dodge_stops_on_block(self):
+        s = self.make()
+        s.skills = Mock(return_value={"tiyunzong": 67.0})
+        s.send = Mock(side_effect=[
+            "你现在气力充沛。\n> ",
+            "你的基本轻功火候不够，不能练习梯云纵。\n> ",
+        ])
+        with redirect_stdout(io.StringIO()):
+            outcome = s.practice_dodge()
+        self.assertEqual(outcome, "blocked")
+        self.assertEqual(s.send.call_count, 2)
+
+    def test_tuna_jingli_detects_progress(self):
+        s = self.make()
+        s.hp = Mock(side_effect=[
+            {"food": 250, "water": 250, "pot": 477, "max_jingli": 255},
+            {"food": 248, "water": 246, "pot": 477, "max_jingli": 256},
+        ])
+        s.send = Mock(side_effect=[
+            "你现在气力充沛。\n> ",
+            "你现在精力充沛。\n> ",
+            "你吐纳完毕，睁开双眼，站了起来。\n你的精力上限增加了！！\n> ",
+        ] * 6)
+        with redirect_stdout(io.StringIO()):
+            outcome = s.tuna_jingli()
+        self.assertEqual(outcome, "progress")
 
     def test_study_sword_book_recognizes_exp_cap(self):
         s = self.make()
