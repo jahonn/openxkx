@@ -41,6 +41,7 @@ FOOD_LOW = 120
 WATER_LOW = 120
 POT_MIN_LEARN = 30          # below this, do not try to learn
 LEARN_BATCHES = 6           # xue ... 10 per batch, per learning visit
+STUDY_SWORD_BATCHES = 15    # du sword book for 12 per batch (zero potential)
 IDLE_RECHECK = 15 * 60      # both blocked & no potential: recheck interval
 CHA_GAP = 12.0              # cha/skills share a throttle (「你不是刚查看过吗？」) of up to ~11 s
 CHA_TRIES = 4
@@ -697,6 +698,47 @@ class Sustain:
         self.wield()
         return outcome
 
+    def study_sword_book(self):
+        """Raise 基本剑法 using carried 华山剑谱 (sword book) without spending potential."""
+        if self.room != "kefang_sleep":
+            if self.look() != "kefang_sleep":
+                if self.room is None:
+                    raise Lost("not in known safe room")
+                self.goto("kefang_sleep")
+        before = (self.skills() or {}).get("sword")
+        missing_texts = ("你要读什么", "没有这本书", "找不到", "没有这样东西")
+        cap_texts = (
+            "受限于天资", "不能再提升", "实战经验不足", "已经太浅了",
+            "对你来说太深了", "无法再提高", "不再有任何收获", "无法领悟", "不能读",
+        )
+        for _ in range(STUDY_SWORD_BATCHES):
+            if os.path.exists(STOP_PATH):
+                break
+            regen = self.send("yun regenerate", wait=1.5, quiet=0.3)
+            if "内力不够" in regen or "真气不够" in regen:
+                self.do_sleep()
+                self.send("yun regenerate", wait=1.5, quiet=0.3)
+            out = self.send("du sword book for 12", wait=2.0, quiet=0.3)
+            if any(t in out for t in missing_texts):
+                log("study sword book: book missing")
+                return "missing"
+            if any(t in out for t in cap_texts):
+                log("study sword book: capped/unreadable (%s)" % (out.strip().splitlines()[-1][:60] if out.strip() else ""))
+                return "capped"
+            if "过于疲倦" in out or "精神不够" in out:
+                self.do_sleep()
+        after = (self.skills() or {}).get("sword")
+        if after is not None:
+            self.last_skills["sword"] = after
+        if before is not None and after is not None and after > before + 0.005:
+            if int(after) > int(before):
+                log("study sword book: %s -> %s (level up)" % (before, after))
+                return "level_up"
+            log("study sword book: %s -> %s (progress)" % (before, after))
+            return "progress"
+        log("study sword book: %s -> %s (none)" % (before, after))
+        return "none"
+
     def after_both_blocked(self, st):
         """Both skills blocked: learn the basic skill that is actually limiting."""
         if self.cap_recheck:
@@ -715,7 +757,19 @@ class Sustain:
             return
         if self.sword_blocked and not self.sword_capped and self.cuff_capped:
             pot = st.get("pot") if st else None
-            log("太极剑法 needs 基本剑法; safe idle without spending potential (pot=%s)" % pot)
+            outcome = self.study_sword_book()
+            if outcome == "level_up":
+                self.sword_blocked = False
+                self.stall = 0
+                log("华山剑谱提升了基本剑法等级; retry 太极剑法")
+                self.wield()
+                return
+            if outcome == "progress":
+                self.stall = 0
+                log("华山剑谱研读有进展; 继续免费研读基本剑法 (pot=%s)" % pot)
+                self.wield()
+                return
+            log("太极剑法 needs 基本剑法; 剑谱研读=%s; safe idle without spending potential (pot=%s)" % (outcome, pot))
             self.idle_until = self.clock() + IDLE_RECHECK
             self.cap_recheck = True
             self.wield()

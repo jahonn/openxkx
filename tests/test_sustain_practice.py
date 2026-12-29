@@ -97,6 +97,46 @@ class DecisionTest(unittest.TestCase):
         self.assertGreater(s.idle_until, 1000.0)
 
 
+    def test_cuff_capped_sword_blocked_studies_sword_book_without_spending_pot(self):
+        clock = FakeClock()
+        clock.t = 1000.0
+        bot = FakeBot(clock)
+        bot.sword = 77.90
+        orig_send = bot.send
+
+        def send_with_book(cmd, **kw):
+            if cmd.startswith("du sword book"):
+                bot.cmds.append(cmd)
+                clock.t += 1.0
+                bot.sword += 0.02
+                return "你研读了十二次有关基本剑法的技巧，似乎有点心得。\n> \n"
+            if cmd == "yun regenerate":
+                bot.cmds.append(cmd)
+                clock.t += 0.5
+                return "你略一凝神，精神看起来好多了。\n> \n"
+            if cmd in ("cha", "skills"):
+                bot.cmds.append(cmd)
+                clock.t += 0.5
+                return ("│  基本拳法(cuff)                              │不足挂齿    │   85.08/85   │\n"
+                        "│  基本剑法(sword)                             │不足挂齿    │   %.2f/85   │\n"
+                        "│□太极剑法(taiji-jian)                        │不足挂齿    │   77.00/85   │\n"
+                        "│□太极拳(taiji-quan)                          │不足挂齿    │   85.00/85   │\n> \n" % bot.sword)
+            return orig_send(cmd, **kw)
+
+        bot.send = send_with_book
+        s = sp.Sustain(bot=bot, clock=clock)
+        s.room = "kefang_sleep"
+        s.cuff_blocked = True
+        s.cuff_capped = True
+        s.sword_blocked = True
+        s.sword_capped = False
+        s.after_both_blocked({"pot": 1306, "food": 250, "water": 250})
+        self.assertFalse(any("xue guxu for sword" in c for c in bot.cmds))
+        self.assertTrue(any(c.startswith("du sword book") for c in bot.cmds))
+        self.assertFalse(s.sword_blocked)
+        self.assertEqual(s.idle_until, 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()
 
