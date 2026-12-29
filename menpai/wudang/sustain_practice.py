@@ -122,30 +122,39 @@ def is_offline(text):
     return any(k in (text or "") for k in OFFLINE_TEXTS)
 
 
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]")
+
+
+def strip_ansi(text):
+    return ANSI_RE.sub("", text or "")
+
+
 def _last_int(pattern, text):
-    m = re.findall(pattern, text or "")
+    m = re.findall(pattern, strip_ansi(text))
     return int(m[-1]) if m else None
 
 
 def parse_hp(text):
+    plain = strip_ansi(text)
     return {
-        "jing": _last_int(r"【精神】\s*(\d+)", text),
-        "food": _last_int(r"【食物】\s*(\d+)", text),
-        "water": _last_int(r"【饮水】\s*(\d+)", text),
-        "pot": _last_int(r"【潜能】\s*(\d+)", text),
-        "qi": _last_int(r"【气血】\s*(\d+)", text),
-        "neili": _last_int(r"【内力】\s*(\d+)", text),
+        "jing": _last_int(r"【精神】\s*(\d+)", plain),
+        "food": _last_int(r"【食物】\s*(\d+)", plain),
+        "water": _last_int(r"【饮水】\s*(\d+)", plain),
+        "pot": _last_int(r"【潜能】\s*(\d+)", plain),
+        "qi": _last_int(r"【气血】\s*(\d+)", plain),
+        "neili": _last_int(r"【内力】\s*(\d+)", plain),
     }
 
 
 def parse_skill(text, skill_id):
-    m = re.findall(re.escape("(" + skill_id + ")") + r"\s*│[^│]*│\s*(\d+\.\d+)/", text or "")
+    plain = strip_ansi(text)
+    m = re.findall(re.escape("(" + skill_id + ")") + r"\s*│[^│]*│\s*(\d+\.\d+)/", plain)
     return float(m[-1]) if m else None
 
 
 def room_of(look_text, prev=None):
     """Identify the current room from a look reply. Returns room id or None."""
-    text = look_text or ""
+    text = strip_ansi(look_text)
     titles = re.findall(r"^\s*(\S+) -(?:\s.*)?$", text, flags=re.M)
     if not titles:
         return None
@@ -706,11 +715,15 @@ class Sustain:
                     raise Lost("not in known safe room")
                 self.goto("kefang_sleep")
         before = (self.skills() or {}).get("sword")
+        if before is None:
+            before = self.last_skills.get("sword")
         missing_texts = ("你要读什么", "没有这本书", "找不到", "没有这样东西")
         cap_texts = (
             "受限于天资", "不能再提升", "实战经验不足", "已经太浅了",
             "对你来说太深了", "无法再提高", "不再有任何收获", "无法领悟", "不能读",
         )
+        saw_level_up = False
+        saw_study_ok = False
         for _ in range(STUDY_SWORD_BATCHES):
             if os.path.exists(STOP_PATH):
                 break
@@ -725,16 +738,23 @@ class Sustain:
             if any(t in out for t in cap_texts):
                 log("study sword book: capped/unreadable (%s)" % (out.strip().splitlines()[-1][:60] if out.strip() else ""))
                 return "capped"
+            if "基本剑法」进步了" in out:
+                saw_level_up = True
+            if "似乎有点心得" in out:
+                saw_study_ok = True
             if "过于疲倦" in out or "精神不够" in out:
                 self.do_sleep()
         after = (self.skills() or {}).get("sword")
         if after is not None:
             self.last_skills["sword"] = after
+        if saw_level_up or (before is not None and after is not None and int(after) > int(before)):
+            log("study sword book: %s -> %s (level up)" % (before, after))
+            return "level_up"
         if before is not None and after is not None and after > before + 0.005:
-            if int(after) > int(before):
-                log("study sword book: %s -> %s (level up)" % (before, after))
-                return "level_up"
             log("study sword book: %s -> %s (progress)" % (before, after))
+            return "progress"
+        if saw_study_ok and (before is None or after is None):
+            log("study sword book: %s -> %s (progress via text)" % (before, after))
             return "progress"
         log("study sword book: %s -> %s (none)" % (before, after))
         return "none"

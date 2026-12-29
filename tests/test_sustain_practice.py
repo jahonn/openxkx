@@ -388,3 +388,26 @@ class TreeRouteTest(unittest.TestCase):
     def test_neili_parsed(self):
         st = sp.parse_hp("│【气血】 575     / 621      [100%]    │【内力】 817     / 1150    (+  25)  │")
         self.assertEqual(st["neili"], 817)
+
+class AnsiAndStudyTest(unittest.TestCase):
+    def test_parse_skill_strips_embedded_ansi(self):
+        tainted = (
+            "│  基本指法(finger)                            │不堪一击    │\x1b[2;37;0m    3.00/85   │\n"
+            "│  基本剑法(sword)                             │不足挂齿    │   81.06\x1b[2;37;0m/85   │\n"
+        )
+        self.assertEqual(sp.parse_skill(tainted, "sword"), 81.06)
+        self.assertEqual(sp.parse_skill(tainted, "finger"), 3.0)
+
+    def test_study_sword_book_detects_level_up_even_if_cha_unreadable(self):
+        s, bot, _ = make()
+        bot.cha_always_bad = True
+        orig_send = bot.send
+
+        def send(cmd, wait=3.0, quiet=0.5):
+            if cmd == "du sword book for 12":
+                bot.cmds.append(cmd)
+                return "你的「基本剑法」进步了！\n你研读了十二次有关基本剑法的技巧，似乎有点心得。\n> \n"
+            return orig_send(cmd, wait=wait, quiet=quiet)
+
+        bot.send = send
+        self.assertEqual(s.study_sword_book(), "level_up")
