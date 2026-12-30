@@ -280,7 +280,7 @@ CLUE_PATTERNS = [
     (r"竹竿|猴子|偏瘦|很瘦|瘦子", "build", "slim"),
     (r"发胖|发福|胖子|很胖|有点胖|身材胖", "build", "fat"),
     (r"非常年轻|年轻人|青年|年纪很轻", "age", "young"),
-    (r"中年", "age", "middle"),
+    (r"中年|老大不小", "age", "middle"),
     (r"头发花白|白发苍苍|老年人|埋入棺材", "age", "old"),
     (r"浅色衣服|身穿浅色", "cloth_color", "light"),
     (r"深色衣服|身穿深色", "cloth_color", "dark"),

@@ -558,6 +558,12 @@ class RoomDescriptionExitTest(unittest.TestCase):
         self.assertEqual(room["people"], [("欧灵瑞", "ou lingrui")])
 
 
+class MiddleAgeClueTest(unittest.TestCase):
+    def test_laodabuxiao_means_middle_aged(self):
+        c = cb.parse_clue("木彪豹说道：「这个事情百分百是街头黑衣帮的那些人干的，那些人也老大不小了，还在到处混日子。」")
+        self.assertEqual((c["status"], c["feature"], c["value"]), ("clue", "age", "middle"))
+
+
 if __name__ == "__main__":
     unittest.main()
 
