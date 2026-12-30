@@ -467,3 +467,41 @@ class RunFlowTest(unittest.TestCase):
         self.assertIsNone(reports[0]["solve"]["testified"])
         self.assertFalse(any(c.startswith("testify") for c in game.sent))
         self.assertNotIn("record cancel", game.sent)
+
+
+class ListCooldownTest(unittest.TestCase):
+    def test_cooldown_reply_is_retried_until_list_arrives(self):
+        game = FakeGame()
+        calls = {"n": 0}
+        listing = open(os.path.join(FIX, "task_list.txt"), encoding="utf-8").read()
+
+        def send(cmd, wait=4.0):
+            game.sent.append(cmd)
+            if cmd == "ask shaoyin about 任务信息":
+                calls["n"] += 1
+                if calls["n"] < 3:
+                    return "你向郭隆打听有关『任务信息』的消息。\n郭隆说道：你刚刚才问过，等等再来吧。"
+                return listing
+            return ""
+
+        game.send = send
+        bb = cb.BaronBot(game, data_dir=tempfile.mkdtemp(), sleep=lambda s: None)
+        tasks, out = bb.list_tasks()
+        self.assertGreaterEqual(calls["n"], 3)
+        self.assertTrue(tasks, out)
+        self.assertNotIn("刚刚才问过", out)
+
+    def test_persistent_cooldown_is_not_reported_as_no_task(self):
+        game = FakeGame()
+
+        def send(cmd, wait=4.0):
+            game.sent.append(cmd)
+            if cmd == "ask shaoyin about 任务信息":
+                return "郭隆说道：你刚刚才问过，等等再来吧。"
+            return ""
+
+        game.send = send
+        bb = cb.BaronBot(game, data_dir=tempfile.mkdtemp(), sleep=lambda s: None)
+        reports = bb.run(rounds=1)
+        self.assertEqual(reports[0]["result"], "list_cooldown")
+        self.assertFalse(any(c.startswith("record ") for c in game.sent))

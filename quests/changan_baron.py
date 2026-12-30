@@ -696,10 +696,14 @@ class BaronBot:
         return bool(solver(self.bot))
 
     # ----- tasks -----
-    def list_tasks(self):
+    def list_tasks(self, retries=6, retry_wait=8.0):
+        """查询任务列表。少尹有询问冷却，回复「你刚刚才问过」时列表为空，
+        不能当成没有任务；冷却未过就多等几次再问。"""
         out = self.send("ask shaoyin about 任务信息", wait=5.0)
-        if "刚刚才问过" in out:
-            self.sleep(5)
+        tries = 0
+        while "刚刚才问过" in out and tries < retries:
+            tries += 1
+            self.sleep(retry_wait)
             out = self.send("ask shaoyin about 任务信息", wait=5.0)
         return parse_task_list(out), out
 
@@ -923,10 +927,10 @@ class BaronBot:
         reports = []
         for i in range(max(1, rounds)):
             report = {"round": i + 1, "task": None, "result": None}
-            tasks, _ = self.list_tasks()
+            tasks, list_out = self.list_tasks()
             task = choose_task(tasks, priority)
             if not task:
-                report["result"] = "no_task"
+                report["result"] = "list_cooldown" if "刚刚才问过" in (list_out or "") else "no_task"
                 reports.append(report)
                 self.log("run: no available task for priority %s" % (priority,))
                 break
