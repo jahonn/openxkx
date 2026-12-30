@@ -377,6 +377,9 @@ class ChaojingBot:
         if room == "石门寺":
             self.node_walk("cj_yz", expect="中央广场")
             room = self.room
+        if room == "中原马车行":
+            self.carriage("changan")
+            room = self.room
         if room == "中央广场":
             # 中央广场 -s-> 南大街(赌场) -s-> 南大街(春来茶馆) -w-> 春来茶馆 -w-> 中原马车行
             # 2026-12-30 12:25 实测：只向南一步时西边是赌场。
