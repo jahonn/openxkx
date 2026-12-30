@@ -696,9 +696,9 @@ class BaronBot:
         return bool(solver(self.bot))
 
     # ----- tasks -----
-    def list_tasks(self, retries=6, retry_wait=8.0):
-        """查询任务列表。少尹有询问冷却，回复「你刚刚才问过」时列表为空，
-        不能当成没有任务；冷却未过就多等几次再问。"""
+    def list_tasks(self, retries=3, retry_wait=75.0):
+        """查询任务列表。少尹询问冷却大约一分钟，而且冷却期间再问会重新计时。
+        回复「你刚刚才问过」时列表为空，不能当成没有任务；必须安静等到冷却结束再问。"""
         out = self.send("ask shaoyin about 任务信息", wait=5.0)
         tries = 0
         while "刚刚才问过" in out and tries < retries:
