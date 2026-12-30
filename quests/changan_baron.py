@@ -914,12 +914,13 @@ class BaronBot:
                 if d not in MOVE_DIRS or d in ("enter", "out") or d == back:
                     continue
                 out = self.send(d, wait=4.0)
-                if "没有出路" in out:
+                if self._blocked(out):
                     continue
                 nxt = parse_room(out) or self.look_room()
-                moved = nxt is not None and room_key(nxt) != key
+                # 没被挡住就视为已经移动。相邻同名街道的房间名和出口可能相同。
+                moved = not self._blocked(out)
                 try:
-                    if moved and room_key(nxt) not in visited:
+                    if moved and nxt is not None and not (room_key(nxt) in visited and room_key(nxt) != key):
                         walk(depth + 1, nxt, d)
                 finally:
                     if moved:
