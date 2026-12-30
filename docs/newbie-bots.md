@@ -47,3 +47,21 @@ python3 common/free_train.py --mode read --target 101 --read-count 8 --max-minut
 ```bash
 python3 -m unittest discover -s tests
 ```
+
+## 曲阜石门寺抄经 `quests/qufu_chaojing.py`
+
+新手挣钱任务，每轮完成后钱庄直接入账 100 两白银（1 两黄金）。实测流程（顾清和 2026-12-29 23:03、2026-12-30 10:23）：
+
+1. 在石门寺 `ask sengren about job`。云游僧人给出「工号」，客户端不支持 MXP 时显示为 `robot.php` 图片链接。这张图是交任务用的口令，不是 fullme 验证；脚本下载图片并用 Gemini 识别。口令要在出发前识别好，因为僧人要求最好三分钟内回来交差。
+2. `node walk sms_sjy` 到泰山经石峪，`write jing` 开始抄经。抄写期间再输 `write jing` 会提示「你不正忙着呢么？」，完成后提示「终于抄完了」或「已经抄了一本」。
+3. `node walk sjy_sms` 回石门寺，`ask sengren about done`，再 `report <口令>`。成功时提示「我已经吩咐人存了100两银子到您的帐号」。口令错误会提示「口令不对，本次工作不能领取工钱」，本次作废，需要重新领任务；脚本会把错误答案告诉识别器后重试，最多 3 次。
+
+路线：长安京兆府侧厅 →（e;n;w;w;n）关中马车行 → 乘马车 `gu yangzhou` / `qu yangzhou` → 扬州中原马车行 →（e;e;n…）中央广场 → `node walk yz_cj` 到石门寺。回程 `node walk cj_yz` 回扬州中央广场，再乘马车回长安并走回侧厅。马车费从行旅通余额扣除。
+
+食物或饮水低于 120 时自动吃烤鸡腿、喝水袋。日志写入数据目录下的 `qufu_chaojing.log`，口令图片存到 `captcha_debug/`。全程前台运行，不留后台进程。
+
+```bash
+OPENXKX_DIR=/path/to/account python3 -m quests.qufu_chaojing run --rounds 1
+OPENXKX_DIR=/path/to/account python3 -m quests.qufu_chaojing run --rounds 1 --no-travel --no-return
+OPENXKX_DIR=/path/to/account python3 -m quests.qufu_chaojing deposit
+```
