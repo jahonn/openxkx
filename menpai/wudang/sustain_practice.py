@@ -42,6 +42,8 @@ LOCK_PATH = os.path.join(BASE_DIR, "sustain.lock")
 
 FOOD_LOW = 120
 WATER_LOW = 120
+SUPPLY_RETRIES = 2
+SUPPLY_RETRY_WAIT = 120     # seconds to wait in 客房 if 膳房 is temporarily empty
 POT_MIN_LEARN = 30          # below this, do not try to learn
 LEARN_BATCHES = 6           # xue ... 10 per batch, per learning visit
 STUDY_SWORD_BATCHES = 15    # du sword book for 12 per batch (zero potential)
@@ -405,10 +407,11 @@ def conflicting_bots(proc_root="/proc"):
 
 
 class Sustain:
-    def __init__(self, bot, clock=time.time, sleep=time.sleep):
+    def __init__(self, bot, clock=time.time, sleep=time.sleep, fullme_fn=None):
         self.bot = bot
         self.clock = clock
         self.sleep = sleep
+        self.fullme_fn = fullme_fn
         self.room = None
         self.cuff_blocked = False
         self.sword_blocked = False
@@ -643,7 +646,34 @@ class Sustain:
         if need_water:
             # restock carried drinking water (containers cannot be filled at 龟泉)
             self.shanfang_hulu()
-        self.goto("kefang_sleep")
+        for attempt in range(SUPPLY_RETRIES + 1):
+            if st["food"] >= FOOD_LOW and st["water"] >= WATER_LOW:
+                break
+            if self.fullme_fn is not None:
+                try:
+                    if self.fullme_fn():
+                        st = self.hp() or st
+                        if st["food"] >= FOOD_LOW and st["water"] >= WATER_LOW:
+                            log("supply recovered via fullme: food=%s water=%s" % (st["food"], st["water"]))
+                            break
+                except Exception as e:
+                    log("supply fullme fallback error %s" % type(e).__name__)
+            if attempt >= SUPPLY_RETRIES or os.path.exists(STOP_PATH):
+                break
+            if self.room != "kefang_sleep":
+                self.goto("kefang_sleep")
+            log("supply retry %d/%d: food=%s water=%s; waiting %ds for 膳房 respawn or fullme" % (
+                attempt + 1, SUPPLY_RETRIES, st["food"], st["water"], SUPPLY_RETRY_WAIT))
+            self.sleep(SUPPLY_RETRY_WAIT)
+            if os.path.exists(STOP_PATH):
+                break
+            if st["food"] < FOOD_LOW:
+                st = self.shanfang_food() or st
+            if st["water"] < WATER_LOW:
+                st = self.guiquan_drink() or st
+                self.shanfang_hulu()
+        if self.room != "kefang_sleep":
+            self.goto("kefang_sleep")
         st = self.hp() or st
         log("supply done: food=%s water=%s room=%s" % (st["food"], st["water"], self.room))
         return st
@@ -1267,7 +1297,7 @@ def main():
     lock_fh.seek(0); lock_fh.truncate(); lock_fh.write(str(os.getpid())); lock_fh.flush()
 
     bot = Bot(min_gap=0.8, quiet=0.5, auto_reconnect=False)
-    s = Sustain(bot)
+    s = Sustain(bot, fullme_fn=(lambda: tw.maybe_fullme(bot)) if tw is not None else None)
     s.guarded = True
     recovery = Reconnect(bot)
     s.verify_supply = "--verify-supply" in sys.argv

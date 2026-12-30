@@ -262,5 +262,51 @@ class GuardedPracticeTest(unittest.TestCase):
         lv = s.skills()
         self.assertAlmostEqual(lv["tiyunzong"], 66.87)
 
+
+    def test_supply_recovers_via_fullme_when_shanfang_empty(self):
+        bot = Mock()
+        slept = []
+        fullme = Mock(return_value=True)
+        s = sp.Sustain(bot, sleep=slept.append, fullme_fn=fullme)
+        s.room = "kefang_sleep"
+        s.goto = Mock(side_effect=lambda r: setattr(s, "room", r))
+        s.eat_carried = Mock(return_value=False)
+        s.shanfang_food = Mock(return_value={"food": 112, "water": 135})
+        s.hp = Mock(side_effect=[
+            {"food": 118, "water": 140},
+            {"food": 118, "water": 140},
+            {"food": 300, "water": 300},
+            {"food": 300, "water": 300},
+        ])
+        with redirect_stdout(io.StringIO()):
+            st = s.supply()
+        self.assertEqual(st["food"], 300)
+        fullme.assert_called_once()
+        self.assertEqual(slept, [])
+
+    def test_supply_waits_and_retries_when_shanfang_temporarily_empty(self):
+        bot = Mock()
+        slept = []
+        fullme = Mock(return_value=False)
+        s = sp.Sustain(bot, sleep=slept.append, fullme_fn=fullme)
+        s.room = "kefang_sleep"
+        s.goto = Mock(side_effect=lambda r: setattr(s, "room", r))
+        s.eat_carried = Mock(return_value=False)
+        s.shanfang_food = Mock(side_effect=[
+            {"food": 112, "water": 135},
+            {"food": 295, "water": 134},
+        ])
+        s.hp = Mock(side_effect=[
+            {"food": 118, "water": 140},
+            {"food": 118, "water": 140},
+            {"food": 295, "water": 134},
+        ])
+        with redirect_stdout(io.StringIO()):
+            st = s.supply()
+        self.assertEqual(st["food"], 295)
+        self.assertEqual(slept, [sp.SUPPLY_RETRY_WAIT])
+        self.assertEqual(s.shanfang_food.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
