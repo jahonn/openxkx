@@ -505,3 +505,52 @@ class ListCooldownTest(unittest.TestCase):
         reports = bb.run(rounds=1)
         self.assertEqual(reports[0]["result"], "list_cooldown")
         self.assertFalse(any(c.startswith("record ") for c in game.sent))
+
+
+class LocationRouteTest(unittest.TestCase):
+    def test_match_scene_name_prefers_longer_name(self):
+        self.assertEqual(cb.match_scene_name("地点：大雁塔"), "大雁塔")
+        self.assertEqual(cb.match_scene_name("东市"), "东市")
+        self.assertIsNone(cb.match_scene_name("未知地方"))
+
+    def test_extract_location_url(self):
+        text = "你的客户端不支持MXP\nhttp://fullme.pkuxkx.net/robot.php?filename=1798592108186967\n案情"
+        self.assertEqual(cb.extract_location_url(text), "http://fullme.pkuxkx.net/robot.php?filename=1798592108186967")
+
+    def test_read_scene_uses_injected_recognizer(self):
+        text = "http://fullme.pkuxkx.net/robot.php?filename=1\n案情"
+        name = cb.read_scene_from_accept(text, fetcher=lambda url: [b"img"], recognizer=lambda images: "大雁塔")
+        self.assertEqual(name, "大雁塔")
+
+    def test_failed_scene_returns_to_hall_before_cancel(self):
+        game = FakeGame()
+        game.room = "京兆府侧厅"
+        game.links[("京兆府侧厅", "e")] = "京兆府"
+        game.links[("京兆府", "w")] = "京兆府侧厅"
+        game.exits["京兆府侧厅"] = ["east"]
+        game.exits["京兆府"] = ["west"]
+        game.people["京兆府侧厅"] = []
+        game.people["京兆府"] = []
+        orig = game.send
+
+        def send(cmd, wait=4.0):
+            if cmd == "ask shaoyin about 任务信息":
+                game.sent.append(cmd)
+                return open(os.path.join(FIX, "task_list.txt"), encoding="utf-8").read()
+            if cmd.startswith("record 1_"):
+                game.sent.append(cmd)
+                return "http://fullme.pkuxkx.net/robot.php?filename=1\n丢失了几件贵重物品，你过去协助查看一下案情。"
+            if cmd == "record cancel":
+                game.sent.append(cmd)
+                return "你取消了上一次领取的通缉任务。" if game.room == "京兆府侧厅" else "什么？"
+            return orig(cmd, wait)
+
+        game.send = send
+        bb = cb.BaronBot(game, data_dir=tempfile.mkdtemp(), radius=1, sleep=lambda s: None)
+        bb.location_fetcher = lambda url: [b"img"]
+        bb.location_recognizer = lambda images: "大雁塔"
+        reports = bb.run(rounds=1, priority=("挑战", "普通", "简单"))
+        self.assertEqual(game.room, "京兆府侧厅")
+        if "record cancel" in game.sent:
+            self.assertEqual(game.room, "京兆府侧厅")
+        self.assertIn(reports[0]["result"], ("scene_not_found", "not_safe", "success", "insufficient", "wrong", "unknown"))

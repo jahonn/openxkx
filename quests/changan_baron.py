@@ -630,6 +630,111 @@ def is_forbidden(cmd):
     return c.split(" ")[0] in ("kill", "fight", "hit", "killall")
 
 
+
+# 从京兆府侧厅出发的常见案发点路线。来自顾清和实盘走动记录。
+SCENE_ROUTES = {
+    "大雁塔": ["e", "n", "e", "s", "s", "s", "e", "e"],
+    "大慈恩寺": ["e", "n", "e", "s", "s", "s", "e"],
+    "东市": ["e", "n", "e", "e", "e", "s"],
+    "西市": ["e", "n", "w", "s"],
+    "国子监": ["e", "n", "e", "e", "n"],
+    "春明门大街": ["e", "n", "e", "e"],
+    "通化门大街": ["e", "n", "n", "n"],
+    "顺街": ["e", "n", "e", "s", "s", "e"],
+    "朱雀大街": ["e", "n", "e"],
+    "函谷琴苑": ["e", "n", "e", "e", "s"],
+    "荐福寺": ["e", "n", "e", "s", "e"],
+    "小雁塔": ["e", "n", "e", "s", "e"],
+    "曲江池边": ["e", "n", "e", "s", "s", "s", "e", "se"],
+}
+
+LOCATION_URL_RE = re.compile(r"https?://fullme\.pkuxkx\.net/robot\.php\?filename=\d+")
+
+
+def extract_location_url(text):
+    m = LOCATION_URL_RE.search(text or "")
+    return m.group(0) if m else None
+
+
+def match_scene_name(text):
+    """从识别文本里找出路线表中的地点名，长名优先。"""
+    t = re.sub(r"\s+", "", text or "")
+    names = sorted(SCENE_ROUTES, key=len, reverse=True)
+    for name in names:
+        if name in t:
+            return name
+    return None
+
+
+def _rotate_pngs(data):
+    try:
+        from PIL import Image
+    except ImportError:
+        return [data]
+    import io
+    im = Image.open(io.BytesIO(data)).convert("RGB")
+    out = []
+    for ang in (0, 90, -90, 180):
+        rot = im.rotate(ang, expand=True)
+        rot = rot.resize((max(1, rot.width * 3), max(1, rot.height * 3)), Image.NEAREST)
+        buf = io.BytesIO()
+        rot.save(buf, format="PNG")
+        out.append(buf.getvalue())
+    return out
+
+
+def recognize_location_images(images, data_dir=None):
+    """用 fullme 的抓图结果和 Gemini 密钥识别地点名。失败返回 None。"""
+    import base64
+    import urllib.request
+    from common import fullme
+    key = fullme.get_api_key(data_dir)
+    if not key or not images:
+        return None
+    views = []
+    for img in images[:2]:
+        views.extend(_rotate_pngs(img))
+    prompt = ("这些图是同一张长安男爵任务地点图的不同旋转。图中有一个长安地名，可能被旋转。"
+              "只输出地名本身，例如：大雁塔、小雁塔、国子监、顺街、东市、西市、通化门大街、"
+              "长乐坊、大慈恩寺、春明门大街。不要解释。")
+    parts = [{"text": prompt}]
+    for img in views:
+        parts.append({"inline_data": {"mime_type": "image/png",
+                                      "data": base64.b64encode(img).decode("ascii")}})
+    body = {"contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"temperature": 0, "maxOutputTokens": 256}}
+    model = fullme.get_model(data_dir)
+    url = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % model
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={
+        "Content-Type": "application/json", "x-goog-api-key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=40) as resp:
+            data = json.loads(resp.read().decode())
+        text = fullme.parse_gemini_response(data)
+    except Exception:
+        return None
+    return match_scene_name(text) or (text or None)
+
+
+def read_scene_from_accept(accept_text, data_dir=None, fetcher=None, recognizer=None):
+    url = extract_location_url(accept_text)
+    if not url:
+        return None
+    try:
+        if fetcher is None:
+            from common import fullme
+            images = fullme.fetch_captcha_frames(url, frames=1)
+        else:
+            images = fetcher(url)
+    except Exception:
+        return None
+    if recognizer is None:
+        name = recognize_location_images(images, data_dir=data_dir)
+    else:
+        name = recognizer(images)
+    return match_scene_name(name or "")
+
+
 class BaronBot:
     """长安男爵免战破案流程。bot 只需实现 send(cmd, wait=...)，可选 note(msg)。"""
 
@@ -645,6 +750,10 @@ class BaronBot:
         self.sleep = sleep
         self.sent = []
         self.contribution = self._load_state().get("contribution", 0)
+        self.trail = []
+        self.last_accept = ""
+        self.location_fetcher = None
+        self.location_recognizer = None
 
     # ----- logging / state -----
     def log(self, msg):
@@ -711,8 +820,10 @@ class BaronBot:
         out = self.send("record %s" % task_id, wait=6.0)
         if self._fullme_pending(out) and "案情" not in out:
             if not self.solve_fullme():
+                self.last_accept = out
                 return False, out
             out = self.send("record %s" % task_id, wait=6.0)
+        self.last_accept = out
         return ("案情" in out), out
 
     def cancel(self):
@@ -859,6 +970,66 @@ class BaronBot:
                 return True
         return False
 
+
+    def _blocked(self, out):
+        t = out or ""
+        return ("没有出路" in t or "无法进入" in t or "撞在墙上" in t or "不能" in t and "走" in t)
+
+    def _room_name(self, out=None):
+        room = parse_room(out) if out else None
+        if room:
+            return room.get("name")
+        room = self.look_room()
+        return room.get("name") if room else None
+
+    def step(self, d):
+        """走一步并记录成功的移动，供之后原路返回。"""
+        before = self._room_name()
+        out = self.send(d, wait=4.0)
+        if self._blocked(out):
+            return False
+        after_room = parse_room(out)
+        after = after_room.get("name") if after_room else self._room_name()
+        if after and before and after == before and d not in ("enter", "out"):
+            # 同名街道相邻时房间名可能相同，仍视为移动成功，除非输出明确受阻。
+            pass
+        self.trail.append(d)
+        return True
+
+    def return_to_hall(self):
+        """沿已记录路径反向回到京兆府侧厅。"""
+        for d in reversed(self.trail):
+            back = OPPOSITE.get(d)
+            if back:
+                self.send(back, wait=4.0)
+        self.trail = []
+        name = self._room_name()
+        if name != "京兆府侧厅":
+            self.log("return_to_hall ended at %s" % name)
+            return False
+        return True
+
+    def follow_route(self, route):
+        done = []
+        for d in route:
+            if not self.step(d):
+                self.log("route blocked at %s after %s" % (d, done))
+                return False
+            done.append(d)
+        return True
+
+    def locate_by_image(self):
+        name = read_scene_from_accept(
+            self.last_accept, data_dir=self.data_dir,
+            fetcher=self.location_fetcher, recognizer=self.location_recognizer)
+        self.log("location image => %s" % name)
+        if not name or name not in SCENE_ROUTES:
+            return None, name
+        route = list(SCENE_ROUTES[name])
+        if not self.follow_route(route):
+            return None, name
+        return route, name
+
     def locate_scene(self, search_radius=8, max_rooms=80):
         """从当前房间向外寻找男爵路人刷新点。
 
@@ -890,26 +1061,37 @@ class BaronBot:
                 if d not in MOVE_DIRS or d in ("enter", "out") or d == back:
                     continue
                 out = self.send(d, wait=4.0)
-                if "没有出路" in out:
+                if self._blocked(out):
                     continue
                 nxt = parse_room(out) or self.look_room()
-                moved = nxt is not None and key_of(nxt) != key
-                if not moved:
+                # 同名街道相邻时，房间名和出口可能完全一样，不能据此判断没有移动。
+                if nxt is None:
+                    self._go_back(d)
                     continue
-                if key_of(nxt) in visited:
+                if key_of(nxt) in visited and key_of(nxt) != key:
                     self._go_back(d)
                     continue
                 path.append(d)
+                self.trail.append(d)
                 if dfs(depth + 1, nxt, d):
                     return True
                 path.pop()
                 self._go_back(d)
+                if self.trail and self.trail[-1] == d:
+                    self.trail.pop()
             return False
 
         start = self.look_room()
         found = dfs(0, start, None)
         self.log("locate_scene found=%s path=%s rooms=%d" % (found, path, seen[0]))
-        return (list(path) if found else None)
+        if not found:
+            # 搜索失败时沿当前 path 退回出发点，避免停在外面。
+            for d in reversed(path):
+                self._go_back(d)
+            path.clear()
+            self.trail = []
+            return None
+        return list(path)
 
     def walk_path(self, path):
         for d in path:
@@ -940,13 +1122,23 @@ class BaronBot:
                 report["result"] = "accept_failed"
                 reports.append(report)
                 break
-            path = self.locate_scene(search_radius=search_radius)
+            self.trail = []
+            path, scene = self.locate_by_image()
+            report["scene"] = scene
+            if path is None:
+                # 识别失败或路线未走通时，先回到侧厅再盲搜。
+                self.return_to_hall()
+                self.trail = []
+                path = self.locate_scene(search_radius=search_radius)
             if path is None:
                 report["result"] = "scene_not_found"
+                self.return_to_hall()
                 if cancel_unsolved and not self.dry_run:
                     self.cancel()
                 reports.append(report)
                 continue
+            if not self.trail:
+                self.trail = list(path)
             res = self.solve_here()
             report["solve"] = {
                 "thief": res.get("thief"),
@@ -956,7 +1148,7 @@ class BaronBot:
                 "diagnosis": res.get("diagnosis"),
                 "testified": res.get("testified"),
             }
-            self.walk_back(path)
+            self.return_to_hall()
             if res.get("testified") == "success":
                 pts, _ = self.claim()
                 report["result"] = "success"
