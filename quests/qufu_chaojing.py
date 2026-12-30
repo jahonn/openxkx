@@ -378,11 +378,10 @@ class ChaojingBot:
             self.node_walk("cj_yz", expect="中央广场")
             room = self.room
         if room == "中央广场":
-            # 中央广场 -s-> 南大街 -w-> 春来茶馆 -w-> 中原马车行
-            for _ in range(4):
-                self.send("s", wait=3.0)
-                if self.room == "南大街":
-                    break
+            # 中央广场 -s-> 南大街(赌场) -s-> 南大街(春来茶馆) -w-> 春来茶馆 -w-> 中原马车行
+            # 2026-12-30 12:25 实测：只向南一步时西边是赌场。
+            self.send("s", wait=3.0)
+            self.send("s", wait=3.0)
             self.send("w", wait=3.0)
             self.send("w", wait=3.0)
             if self.room != "中原马车行":
