@@ -87,3 +87,43 @@ OPENXKX_DIR=/path/to/account python3 -m quests.yaoyu plan
 OPENXKX_DIR=/path/to/account python3 -m quests.yaoyu run --dry-run
 OPENXKX_DIR=/path/to/account python3 -m quests.yaoyu run
 ```
+
+## 全真帮工 `quests/quanzhen_banggong.py`
+
+重阳宫「宫门」的杂役道人（`Zayi daoren`）新手任务。依据顾清和 2026-12-29 10:41–17:53 实测，共完成 9 轮；之后再接任务时杂役道人说「你的经验够多了，去别处看看吧。」
+
+1. 在宫门 `ask zayi daoren about job`（只写 `ask zayi` 会回复「这里没有这个人。」）。任务是把山下石阶到宫门的一段路扫干净，第一次会给一把大扫把。
+2. 先 `wield da saoba`，否则 `sao` 回复「什么？」。宫门 `sd` 下石阶。石阶共 7 段，下行 `s;sd;sd;se;s;se`，再 `se` 就是西村口。上行从西村口 `nw;nw;n;nw;nu;nu;n;nu` 回宫门。各段都叫「石阶」，脚本靠出口组合区分。
+3. 每段反复 `sao`，直到「这里已经被打扫的一尘不染了。」清扫中移动会提示「你的动作还没有完成，不能移动。」
+4. 扫完后沿上行路线逐段复核回到宫门，回到宫门时自动结算：「这么快就打扫完了？后生可畏啊。」奖励经验、潜能等。
+5. 食物或饮水低于 120 时，从宫门 `n;n;e;e;n` 到斋堂 `zuo`，实测食物和饮水都回到 320；灶房 `drink` 实测无效。
+
+未实测：已接任务但身上没有大扫把时如何补领。脚本遇到这种情况会停下。脚本也不会自动从别处赶到全真，要求人已经在宫门、石阶或西村口。
+
+```bash
+OPENXKX_DIR=/path/to/account python3 -m quests.quanzhen_banggong status
+OPENXKX_DIR=/path/to/account python3 -m quests.quanzhen_banggong plan
+OPENXKX_DIR=/path/to/account python3 -m quests.quanzhen_banggong run --rounds 1 --max-minutes 90
+```
+
+## 新手山庄 `quests/newbie_village.py`
+
+柳秀山庄新手村主线。依据顾清和 2026-12-29 09:59–10:32 实测。脚本每次读 `jq` 判断当前阶段，再执行该阶段实测用过的指令，所以可以从中途接着跑。
+
+主线：未明谷吃喝、探索、`climb up` 出谷 → 山庄大门 `knock gate`、`ask ya huan about 葫芦`、再次 `knock gate` → 正厅 `give hulu to you kunyi`，依次问 here、name、葫芦、闯荡江湖 → `follow a shu`，男浴室 `remove all`、`bath` → 尚武堂 `fight wu shi`，东厢房 `sleep` → 票号 `qu 1 gold`，药铺买金创药并吃下 → `bai wu shi`，替武师买钢剑、烧刀子，再买食盒、鸡腿并 `put jitui in shi he` → 九项功夫学到 5 级，逐条 `jifa`（连续太快会提示「你正忙着呢」），`bei taiyi-zhang`，再次比武 → `lian sword 1` 领悟八方风雨 → 未明谷树林 `kill lao hu` 并 `perform sword.bafang` → 藏书阁读《江湖掌故》 → `walk xzl` 到杏子林 → `changegift` → `chat* bye you` → `qq* visit` → 车马行 `gu <dest>`，`qu <dest>` 两次，到站 `xia`。
+
+坑点：
+
+- 从庄内出大门，长廊向南要先 `open gate`；从外面进庄用 `knock gate`。
+- 第一次杀虎时没有先 `kill lao hu`，被老虎打晕，醒来在东厢房。脚本会先 `kill lao hu`。
+- `changegift` 只能用一次，必须用 `--gift` 显式给出六项属性，否则脚本停在杏子林。
+- `chat* bye you` 和 `qq* visit` 是任务指定的动作，脚本只在这两个阶段发送；其他发言指令一律拒绝。
+- 出村检查点：下车后的房间不再属于柳秀山庄（顾清和实测去长安，落在三秦客栈），并检查身上是否有路引。
+
+未实测：女性角色的浴室流程；学习时精神不足的提示；长安以外目的地的下车房间。
+
+```bash
+OPENXKX_DIR=/path/to/account python3 -m quests.newbie_village status
+OPENXKX_DIR=/path/to/account python3 -m quests.newbie_village plan
+OPENXKX_DIR=/path/to/account python3 -m quests.newbie_village run --gift "22 20 22 16 30 20" --dest changan
+```
