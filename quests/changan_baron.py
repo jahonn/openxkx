@@ -596,7 +596,7 @@ def parse_room(text):
     seen_exits = False
     for l in lines[idx + 1:]:
         s = l.strip()
-            if not seen_exits and re.match(r"这里(?:明显的|唯一的|没有任何明显的)?(?:出口|方向)", s):
+        if not seen_exits and re.match(r"这里(?:明显的|唯一的|没有任何明显的)?(?:出口|方向)", s):
             seen_exits = True
             for w in re.findall(r"[a-z]+", s):
                 if w in EXIT_WORD and EXIT_WORD[w] not in exits:
