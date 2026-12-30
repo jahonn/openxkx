@@ -1156,7 +1156,8 @@ class BaronBot:
         for d in reversed(path):
             self._go_back(d)
 
-    def run(self, rounds=1, priority=None, search_radius=8, cancel_unsolved=True):
+    def run(self, rounds=1, priority=None, search_radius=8, cancel_unsolved=True,
+            wait_minutes=0, poll_interval=18.0):
         """完整一轮：看任务、按难度优先级接单、定位案发点、收集线索、
         仅在唯一锁定且证据充足时 testify、回京兆府侧厅领赏并汇报累计贡献。
         """
@@ -1164,19 +1165,57 @@ class BaronBot:
         reports = []
         for i in range(max(1, rounds)):
             report = {"round": i + 1, "task": None, "result": None}
-            tasks, list_out = self.list_tasks()
-            task = choose_task(tasks, priority)
-            if not task:
-                report["result"] = "list_cooldown" if "刚刚才问过" in (list_out or "") else "no_task"
+            waited = 0.0
+            limit = max(0.0, float(wait_minutes)) * 60.0
+            interval = max(15.0, float(poll_interval))
+            unavailable = []
+            while True:
+                if limit > 0:
+                    tasks, list_out = self.list_tasks(retries=1, retry_wait=interval)
+                else:
+                    tasks, list_out = self.list_tasks()
+                remaining = [t for t in tasks if t["id"] not in unavailable]
+                task = choose_task(remaining, priority)
+                ok = False
+                stopped = False
+                while task:
+                    ok, reason = self.accept(task["id"])
+                    if ok:
+                        break
+                    # 验证或其他玩家抢单会造成延迟。只在服务器明确拒绝该任务时改接下一单，
+                    # 使用同一份列表，避免立刻重问郭隆触发冷却。
+                    if "这个任务不是你能领取的" in (reason or ""):
+                        unavailable.append(task["id"])
+                        self.log("task %s unavailable; trying another task" % task["id"])
+                        remaining = [t for t in remaining if t["id"] != task["id"]]
+                        task = choose_task(remaining, priority)
+                        continue
+                    stopped = True
+                    break
+                if ok or stopped:
+                    break
+                if limit <= 0 or waited >= limit:
+                    break
+                pause = min(interval, limit - waited)
+                self.log("waiting %.0fs for available baron task (%.0f/%.0fs)" % (pause, waited, limit))
+                self.sleep(pause)
+                waited += pause
+            if not ok:
+                if stopped:
+                    report["result"] = "accept_failed"
+                elif unavailable:
+                    report["result"] = "accept_failed"
+                else:
+                    report["result"] = "list_cooldown" if "刚刚才问过" in (list_out or "") else "no_task"
+                if unavailable:
+                    report["unavailable_tasks"] = unavailable
                 reports.append(report)
-                self.log("run: no available task for priority %s" % (priority,))
+                if report["result"] in ("no_task", "list_cooldown"):
+                    self.log("run: no available task for priority %s" % (priority,))
                 break
             report["task"] = task
-            ok, _ = self.accept(task["id"])
-            if not ok:
-                report["result"] = "accept_failed"
-                reports.append(report)
-                break
+            if unavailable:
+                report["unavailable_tasks"] = unavailable
             self.trail = []
             path, scene = self.locate_by_image()
             report["scene"] = scene
@@ -1370,6 +1409,8 @@ def main(argv=None):
     rp.add_argument("--priority", default=",".join(DEFAULT_PRIORITY))
     rp.add_argument("--dry-run", action="store_true")
     rp.add_argument("--radius", type=int, default=3)
+    rp.add_argument("--wait-minutes", type=float, default=0,
+                    help="没有可接任务时，前台等待并定期查榜的最长分钟数")
     op = sub.add_parser("offline")
     op.add_argument("log")
     op.add_argument("--ansi", default=None)
@@ -1402,7 +1443,7 @@ def main(argv=None):
                 print(json.dumps({"reward": pts, "contribution": bb.contribution}, ensure_ascii=False))
             return 0
         priority = tuple(x.strip() for x in args.priority.split(",") if x.strip())
-        reports = bb.run(rounds=args.rounds, priority=priority)
+        reports = bb.run(rounds=args.rounds, priority=priority, wait_minutes=args.wait_minutes)
         print(json.dumps(reports, ensure_ascii=False, indent=1))
         return 0
     ap.print_help()

@@ -22,6 +22,7 @@
 python3 quests/changan_baron.py list
 python3 quests/changan_baron.py solve --dry-run
 python3 quests/changan_baron.py run --rounds 1 --priority 挑战,普通,简单
+python3 -m quests.changan_baron run --rounds 1 --wait-minutes 12 --priority 挑战,普通,简单,困难
 python3 quests/changan_baron.py offline session.log --ansi session.raw.log
 ```
 

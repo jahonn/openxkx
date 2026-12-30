@@ -412,6 +412,62 @@ class FlowSafetyTest(unittest.TestCase):
                 os.environ["OPENXKX_DIR"] = old
 
 
+class ContendedTaskTest(unittest.TestCase):
+    def make_bot(self, responses):
+        game = FakeGame()
+        self.sleeps = []
+        self.listings = 0
+        listing = (
+            "  1_1170  缉拿罪犯「挑战」     新建  11:45:46   12:00:46             某地 无 0\n"
+            "  1_1171  缉拿罪犯「简单」     新建  11:45:46   12:00:46             某地 无 0\n"
+        )
+        empty = "官府公布以下任务请全城百姓协助完成："
+        self.queue = list(responses)
+
+        def send(cmd, wait=4.0):
+            game.sent.append(cmd)
+            if cmd == "ask shaoyin about 任务信息":
+                self.listings += 1
+                item = self.queue.pop(0) if len(self.queue) > 1 else self.queue[0]
+                return {"list": listing, "empty": empty,
+                        "cooldown": "郭隆说道：你刚刚才问过，等等再来吧。"}[item]
+            if cmd == "record 1_1170":
+                return "任务「缉拿罪犯「挑战」」并不是你的任务。\n这个任务不是你能领取的，请查询一下别的任务。"
+            if cmd == "record 1_1171":
+                return "丢失了几件贵重物品，你过去协助查看一下案情。"
+            return ""
+
+        game.send = send
+        bb = cb.BaronBot(game, data_dir=tempfile.mkdtemp(), sleep=self.sleeps.append)
+        bb.locate_by_image = lambda: ([], "大慈恩寺")
+        bb.solve_here = lambda: {"testified": "success", "thief": "x"}
+        bb.return_to_hall = lambda: True
+        return game, bb
+
+    def test_taken_task_falls_back_without_relisting(self):
+        game, bb = self.make_bot(["list"])
+        report = bb.run()[0]
+        self.assertEqual(report["result"], "success", report)
+        self.assertEqual(report["task"]["id"], "1_1171")
+        self.assertEqual(report["unavailable_tasks"], ["1_1170"])
+        self.assertEqual(self.listings, 1)
+        self.assertEqual(self.sleeps, [])
+
+    def test_wait_for_refresh_then_complete(self):
+        game, bb = self.make_bot(["empty", "cooldown", "cooldown", "list"])
+        report = bb.run(wait_minutes=2)[0]
+        self.assertEqual(report["result"], "success", report)
+        self.assertTrue(self.sleeps)
+        self.assertTrue(all(x >= 15 for x in self.sleeps))
+
+    def test_wait_is_bounded(self):
+        game, bb = self.make_bot(["empty"])
+        report = bb.run(wait_minutes=0.5)[0]
+        self.assertEqual(report["result"], "no_task")
+        self.assertEqual(sum(self.sleeps), 30)
+        self.assertFalse(any(c.startswith("record ") for c in game.sent))
+
+
 if __name__ == "__main__":
     unittest.main()
 
