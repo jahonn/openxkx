@@ -648,6 +648,14 @@ SCENE_ROUTES = {
     "曲江池边": ["e", "n", "e", "s", "s", "s", "e", "se"],
 }
 
+# 顺街有东西两处。东侧在朱雀大街往东，西侧在朱雀大街往西。
+SCENE_ALTERNATES = {
+    "顺街": [
+        ["e", "n", "e", "s", "s", "e"],
+        ["e", "n", "e", "s", "s", "w"],
+    ],
+}
+
 LOCATION_URL_RE = re.compile(r"https?://fullme\.pkuxkx\.net/robot\.php\?filename=\d+")
 
 
@@ -941,8 +949,54 @@ class BaronBot:
         return solve_thief(profs, collected["clues"], asked=len(collected["asked"]),
                            min_asked=self.min_asked, unasked=unasked)
 
+    def _room_has_id(self, pid):
+        room = self.look_room()
+        if not room:
+            return False, room
+        want = (pid or "").strip().lower()
+        for display, got in room.get("people") or []:
+            if got.lower() == want:
+                return True, room
+        return False, room
+
+    def find_target_nearby(self, pid, radius=2):
+        """若指认目标不在当前房间，在附近 radius 格内寻找并走过去。"""
+        here, room = self._room_has_id(pid)
+        if here:
+            return True
+        if not room:
+            return False
+        start_trail = len(self.trail)
+
+        def dfs(depth, room):
+            if depth >= radius or not room:
+                return False
+            for d in list(room.get("exits") or []):
+                if d not in MOVE_DIRS or d in ("enter", "out", "u", "d"):
+                    continue
+                if not self.step(d):
+                    continue
+                found, nxt = self._room_has_id(pid)
+                if found:
+                    return True
+                if dfs(depth + 1, nxt):
+                    return True
+                back = OPPOSITE.get(d)
+                if back:
+                    self.send(back, wait=4.0)
+                    if self.trail and self.trail[-1] == d:
+                        self.trail.pop()
+            return False
+
+        return dfs(0, room)
+
     def testify(self, pid):
+        if not self.find_target_nearby(pid):
+            self.log("testify skipped: %s not found nearby" % pid)
+            return "absent", ""
         out = self.send("testify %s" % pid, wait=5.0)
+        if "命令格式是testify" in out or "这里没有这个人" in out:
+            return "absent", out
         if "正准备潜逃的罪犯" in out:
             return "success", out
         if "没有采集到足够的证据" in out:
@@ -1141,6 +1195,16 @@ class BaronBot:
             if not self.trail:
                 self.trail = list(path)
             res = self.solve_here()
+            if (scene == "顺街" and res.get("testified") != "success"
+                    and (res.get("asked_count") or 0) == 0):
+                alts = SCENE_ALTERNATES.get("顺街") or []
+                if len(alts) > 1:
+                    self.log("顺街 first spot had no pedestrians; trying the other 顺街")
+                    self.return_to_hall()
+                    self.trail = []
+                    if self.follow_route(list(alts[1])):
+                        res = self.solve_here()
+                        report["scene"] = "顺街"
             report["solve"] = {
                 "thief": res.get("thief"),
                 "candidates": res.get("candidate_names"),

@@ -554,3 +554,31 @@ class LocationRouteTest(unittest.TestCase):
         if "record cancel" in game.sent:
             self.assertEqual(game.room, "京兆府侧厅")
         self.assertIn(reports[0]["result"], ("scene_not_found", "not_safe", "success", "insufficient", "wrong", "unknown"))
+
+
+class TestifyPresenceTest(unittest.TestCase):
+    def test_shunjie_has_two_routes(self):
+        self.assertEqual(len(cb.SCENE_ALTERNATES["顺街"]), 2)
+        self.assertNotEqual(cb.SCENE_ALTERNATES["顺街"][0], cb.SCENE_ALTERNATES["顺街"][1])
+
+    def test_testify_moves_to_room_where_target_is(self):
+        game = FakeGame()
+        game.room = "大慈恩寺"
+        # target is on 朱雀大街, not in 大慈恩寺
+        game.people["大慈恩寺"] = [("罗晨", "luo chen")]
+        game.people["朱雀大街"] = [("独孤咏希", "dugu yongxi")]
+        bb = cb.BaronBot(game, data_dir=tempfile.mkdtemp())
+        status, out = bb.testify("dugu yongxi")
+        self.assertEqual(game.room, "朱雀大街")
+        self.assertEqual(status, "success", out)
+        self.assertIn("testify dugu yongxi", game.sent)
+
+    def test_testify_absent_does_not_send_when_missing(self):
+        game = FakeGame()
+        game.room = "大雁塔"
+        game.people["大雁塔"] = []
+        game.people["大慈恩寺"] = []
+        bb = cb.BaronBot(game, data_dir=tempfile.mkdtemp())
+        status, _ = bb.testify("nobody here")
+        self.assertEqual(status, "absent")
+        self.assertFalse(any(c.startswith("testify") for c in game.sent))
