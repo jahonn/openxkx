@@ -975,8 +975,13 @@ class Sustain:
             "精力修为似乎已经达到了瓶颈", "精力上限已经达到", "不能再增加",
             "受限于天资", "受制于经验", "已经达到上限",
         )
+        batches = TUNA_BATCHES
+        if before is not None and before >= 500:
+            batches = max(TUNA_BATCHES, min(20, (before // 100) + 3))
         saw_gain = False
-        for index in range(TUNA_BATCHES):
+        for index in range(batches):
+            if index >= TUNA_BATCHES and saw_gain:
+                break
             if os.path.exists(STOP_PATH):
                 break
             if getattr(self, "fallback_active", False) and index > 0 and index % 3 == 0:

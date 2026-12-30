@@ -241,6 +241,21 @@ class GuardedPracticeTest(unittest.TestCase):
         self.assertEqual(outcome, "progress")
         self.assertEqual(s.bot.pull.call_count, 6)
 
+    def test_tuna_jingli_scales_batches_for_high_max_jingli(self):
+        s = self.make()
+        s.hp = Mock(side_effect=[
+            {"food": 250, "water": 250, "pot": 477, "max_jingli": 642},
+            {"food": 240, "water": 240, "pot": 477, "max_jingli": 643},
+        ])
+        s.send = Mock(side_effect=(
+            ["你现在气力充沛。\n> ", "你现在精力充沛。\n> ", "你吐纳完毕，睁开双眼，站了起来。\n> "] * 6
+            + ["你现在气力充沛。\n> ", "你现在精力充沛。\n> ", "你吐纳完毕，睁开双眼，站了起来。\n你的精力上限增加了！！\n> "]
+        ))
+        with redirect_stdout(io.StringIO()):
+            outcome = s.tuna_jingli()
+        self.assertEqual(outcome, "progress")
+        self.assertEqual(s.send.call_count, 21)
+
     def test_skills_reads_tiyunzong(self):
         s = sp.Sustain(Mock())
         s.send = Mock(return_value="□梯云纵(tiyunzong) │不足挂齿 │ 66.87/85 │\n")
