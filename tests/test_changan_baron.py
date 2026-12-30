@@ -543,6 +543,21 @@ class ImperialSafetyTest(unittest.TestCase):
         self.assertEqual(len(game.sent), 1)
 
 
+class RoomDescriptionExitTest(unittest.TestCase):
+    def test_description_mentioning_directions_does_not_hide_exits(self):
+        text = chr(10).join([
+            "春明门大街 - ",
+            "    这里是长安的东大街，东西北三个方向分别通往春明门、朱雀大街和丹凤门，南面是",
+            "热闹的东市。",
+            "    这里明显的方向有 north、east、west 和 south。",
+            "    欧灵瑞(Ou lingrui)",
+            ">",
+        ])
+        room = cb.parse_room(text)
+        self.assertEqual(room["exits"], ["n", "e", "w", "s"])
+        self.assertEqual(room["people"], [("欧灵瑞", "ou lingrui")])
+
+
 if __name__ == "__main__":
     unittest.main()
 
