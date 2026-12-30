@@ -903,14 +903,28 @@ class BaronBot:
                     prof.get("name"), pid, room["name"], prof.get("desc"), clue.get("text")))
             return room
 
-        def room_key(room):
-            return (room["name"], tuple(sorted(room["exits"])))
+        # 同名同出口的街道可能是不同房间，按相对坐标区分。
+        delta = {
+            "n": (0, 1, 0), "s": (0, -1, 0), "e": (1, 0, 0), "w": (-1, 0, 0),
+            "ne": (1, 1, 0), "nw": (-1, 1, 0), "se": (1, -1, 0), "sw": (-1, -1, 0),
+            "nu": (0, 1, 1), "su": (0, -1, 1), "eu": (1, 0, 1), "wu": (-1, 0, 1),
+            "nd": (0, 1, -1), "sd": (0, -1, -1), "ed": (1, 0, -1), "wd": (-1, 0, -1),
+            "u": (0, 0, 1), "d": (0, 0, -1),
+        }
 
-        def walk(depth, room, came_from=None):
+        def room_key(room, pos):
+            return (pos, room["name"])
+
+        def destination(pos, d):
+            v = delta.get(d, (0, 0, 0))
+            return tuple(pos[k] + v[k] for k in range(3))
+
+        def walk(depth, room, came_from=None, pos=(0, 0, 0)):
             if room is None:
                 return
-            key = room_key(room)
+            key = room_key(room, pos)
             if key in visited:
+                scan()
                 return
             visited.add(key)
             self.rooms_visited += 1
@@ -921,6 +935,9 @@ class BaronBot:
             for d in list(room["exits"]):
                 if d not in MOVE_DIRS or d in ("enter", "out") or d == back:
                     continue
+                if self.rooms_visited >= 30:
+                    break
+                next_pos = destination(pos, d)
                 out = self.send(d, wait=4.0)
                 if self._blocked(out):
                     continue
@@ -928,8 +945,14 @@ class BaronBot:
                 # 没被挡住就视为已经移动。相邻同名街道的房间名和出口可能相同。
                 moved = not self._blocked(out)
                 try:
-                    if moved and nxt is not None and not (room_key(nxt) in visited and room_key(nxt) != key):
-                        walk(depth + 1, nxt, d)
+                    if moved and nxt is not None:
+                        if room_key(nxt, next_pos) in visited:
+                            # 已知坐标的房间可能走进了新的路人，只扫描出现的新人。
+                            if any(pid not in checked and is_pedestrian_candidate(display, pid)
+                                   for display, pid in nxt.get("people", [])):
+                                scan()
+                        else:
+                            walk(depth + 1, nxt, d, next_pos)
                 finally:
                     if moved:
                         self._go_back(d)

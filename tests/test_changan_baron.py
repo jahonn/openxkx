@@ -468,6 +468,47 @@ class ContendedTaskTest(unittest.TestCase):
         self.assertFalse(any(c.startswith("record ") for c in game.sent))
 
 
+class IdenticalStreetCollectionTest(unittest.TestCase):
+    def test_collects_from_identical_adjacent_streets(self):
+        class StreetGame:
+            def __init__(self):
+                self.pos = 0
+                self.sent = []
+
+            def room(self, pos):
+                people = {0: "wei le", 1: "pan ying", 2: "dong rongling"}
+                names = {"wei le": "卫乐", "pan ying": "潘莹", "dong rongling": "董融灵"}
+                pid = people.get(pos)
+                text = "通化门大街 - \n    描述\n    这里明显的方向有 east 和 west。\n"
+                if pid:
+                    text += "    %s(%s)\n" % (names[pid], pid.title())
+                return text
+
+            def send(self, cmd, wait=4.0):
+                self.sent.append(cmd)
+                if cmd == "look":
+                    return self.room(self.pos)
+                if cmd == "e":
+                    self.pos += 1
+                    return self.room(self.pos)
+                if cmd == "w":
+                    if self.pos == 0:
+                        return "这个方向没有出路。"
+                    self.pos -= 1
+                    return self.room(self.pos)
+                if cmd.startswith("look "):
+                    return "    LV 10   \n    某人(%s)\n这是一位矮小粗胖的行人。\n" % cmd[5:].title()
+                if cmd.startswith("ask "):
+                    return "某人说道：「我啥消息也不了解啊。」"
+                return ""
+
+        game = StreetGame()
+        bb = cb.BaronBot(game, data_dir=tempfile.mkdtemp(), radius=2)
+        collected = bb.collect()
+        self.assertEqual(collected["asked"], {"wei le", "pan ying", "dong rongling"})
+        self.assertEqual(game.pos, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 
