@@ -509,6 +509,40 @@ class IdenticalStreetCollectionTest(unittest.TestCase):
         self.assertEqual(game.pos, 0)
 
 
+class ImperialSafetyTest(unittest.TestCase):
+    def test_search_never_enters_imperial_city(self):
+        game = FakeGame()
+        game.room = "朱雀门"
+        game.exits = {"朱雀门": ["south", "north", "eastup", "westup"]}
+        game.people = {"朱雀门": [], "内城墙": []}
+        game.links = {("朱雀门", "wu"): "内城墙", ("朱雀门", "eu"): "内城墙",
+                      ("朱雀门", "n"): "内城墙"}
+        for mode in ("locate", "collect", "target"):
+            bb = cb.BaronBot(game, data_dir=tempfile.mkdtemp(), radius=2)
+            if mode == "locate":
+                bb.locate_scene(search_radius=2)
+            elif mode == "collect":
+                bb.collect()
+            else:
+                bb.find_target_nearby("nobody here", radius=2)
+            self.assertFalse(any(c in ("n", "wu", "eu") for c in game.sent), (mode, game.sent))
+        self.assertFalse(cb.is_imperial_move({"name": "安福门"}, "w"))
+        self.assertTrue(cb.is_imperial_move({"name": "安福门"}, "nu"))
+
+    def test_guard_attack_stops_run_without_more_commands(self):
+        game = FakeGame()
+
+        def send(cmd, wait=4.0):
+            game.sent.append(cmd)
+            return "金吾卫卫士大喝道：大胆毛贼，这个地方也是你等能够闯的？"
+
+        game.send = send
+        bb = cb.BaronBot(game, data_dir=tempfile.mkdtemp())
+        reports = bb.run()
+        self.assertEqual(reports[0]["result"], "character_down")
+        self.assertEqual(len(game.sent), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
 

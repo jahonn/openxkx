@@ -743,6 +743,32 @@ def read_scene_from_accept(accept_text, data_dir=None, fetcher=None, recognizer=
     return match_scene_name(name or "")
 
 
+class CharacterDown(Exception):
+    pass
+
+
+IMPERIAL_GATE_EXITS = {
+    "朱雀门": {"s"},
+    "安福门": {"w"},
+}
+IMPERIAL_ROOMS = (
+    "内城墙", "安福门城楼", "朱雀门城楼", "承天门", "承天门大街", "承天门横街",
+    "尚书省", "左金吾卫府", "右金吾卫府",
+)
+
+
+def is_imperial_move(room, d):
+    """男爵搜索禁止进入皇城；已知皇城门口只允许返回城内街道。"""
+    if not room or d not in MOVE_DIRS:
+        return False
+    name = room.get("name")
+    if name in IMPERIAL_GATE_EXITS:
+        return d not in IMPERIAL_GATE_EXITS[name]
+    if name in IMPERIAL_ROOMS or (name or "").startswith("内城墙"):
+        return True
+    return False
+
+
 class BaronBot:
     """长安男爵免战破案流程。bot 只需实现 send(cmd, wait=...)，可选 note(msg)。"""
 
@@ -796,9 +822,23 @@ class BaronBot:
     def send(self, cmd, wait=4.0):
         if is_forbidden(cmd):
             raise ForbiddenCommand("禁止的指令（男爵只走免战指认）：%s" % cmd)
+        if is_imperial_move(getattr(self, "_guard_room", None), cmd):
+            self.log("avoid imperial area: %s -> %s" % (self._guard_room.get("name"), cmd))
+            return "这个方向没有出路。（男爵脚本避开皇城）"
         self.sent.append(cmd)
         self.log(">>> " + cmd)
-        return self.bot.send(cmd, wait=wait) or ""
+        out = self.bot.send(cmd, wait=wait) or ""
+        if cmd in MOVE_DIRS or cmd in ("look", "l"):
+            room = parse_room(out)
+            if room:
+                self._guard_room = room
+        if any(k in strip_ansi(out) for k in (
+                "金吾卫卫士大喝道", "右金吾卫将军大喝道", "左金吾卫将军大喝道",
+                "你的死亡经过已经被记录")):
+            self._guard_room = None
+            self.log("character attacked by imperial guards or down; stopping immediately")
+            raise CharacterDown("角色遭到皇城守卫攻击或已经倒下，停止男爵任务")
+        return out
 
     def _fullme_pending(self, out):
         return ("fullme.pkuxkx.net" in out or "robot.php" in out or "怎么又是你" in out
@@ -1180,6 +1220,16 @@ class BaronBot:
             self._go_back(d)
 
     def run(self, rounds=1, priority=None, search_radius=8, cancel_unsolved=True,
+            wait_minutes=0, poll_interval=18.0):
+        try:
+            return self._run(rounds=rounds, priority=priority, search_radius=search_radius,
+                             cancel_unsolved=cancel_unsolved, wait_minutes=wait_minutes,
+                             poll_interval=poll_interval)
+        except CharacterDown as exc:
+            self.trail = []
+            return [{"result": "character_down", "error": str(exc)}]
+
+    def _run(self, rounds=1, priority=None, search_radius=8, cancel_unsolved=True,
             wait_minutes=0, poll_interval=18.0):
         """完整一轮：看任务、按难度优先级接单、定位案发点、收集线索、
         仅在唯一锁定且证据充足时 testify、回京兆府侧厅领赏并汇报累计贡献。
