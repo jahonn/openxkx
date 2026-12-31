@@ -365,7 +365,8 @@ class ContinuousTest(unittest.TestCase):
         inv = ct.inventory(
             "│你共携带二十九件器物，负重约四十斤，接近二成。│\n"
             "│白银×17 铜板×24 │\n"
-            "│烤鸡腿(Bone)×13 牛皮酒袋(Jiudai) 水壶(Pot) │"
+            "│烤鸡腿(Bone)×13 牛皮酒袋(Jiudai) 水壶(Pot) │\n"
+        "└────────北大侠客行────┘"
         )
         self.assertEqual(inv["bone"], 13)
         self.assertEqual(inv["jitui"], 0)

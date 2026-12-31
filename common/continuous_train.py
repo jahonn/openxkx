@@ -92,6 +92,14 @@ FAINT_RE = re.compile(
     r"^接著什么也不知道了|^接着什么也不知道了")
 WEAK_RE = re.compile(r"你身子发虚|你的气血不足|你气血不足|你感到气血不足")
 DEATH_RE = re.compile(r"^你(?:已经)?死了|^你死亡了|^你被.{0,30}(?:杀死|击杀)了")
+TRANSIENT_RE = re.compile(
+    r"太频繁|过于频繁|请.*稍[后候]|稍后再试|刚查看过|"
+    r"你(?:现在)?(?:正忙|还在忙)|你说话太快|系统喘气|"
+    r"你(?:现在)?(?:过于疲倦|太疲倦|疲惫不堪|太累|极度疲倦).*?(?:无法|不能|先)|"
+    r"你(?:正在睡觉|还在睡觉|睡得正香|还没有醒来|尚未清醒)")
+FATIGUE_RE = re.compile(
+    r"你(?:现在)?(?:过于疲倦|太疲倦|疲惫不堪|太累|极度疲倦).*?(?:无法|不能|先)")
+
 REST_BELOW = 0.65
 REST_UNTIL = 0.90
 
@@ -117,7 +125,9 @@ def clean(text):
         if s.startswith(">>>") or s.startswith("====="):
             continue
         t = s[1:].strip() if s.startswith(">") else s
-        if re.match(r"【[^】]+】", t) or "告诉你：" in t or "频道】" in t:
+        if re.match(r"【[^】]+】", t) or "频道】" in t:
+            continue
+        if "告诉你：" in t and not t.startswith("钱眼开记完帐，告诉你："):
             continue
         if t:
             out.append(t)
@@ -180,9 +190,23 @@ WEIGHT_CHENG = {
 def inventory(text):
     """只读取背包表格，返回各物品数量与负重百分比。"""
     t = clean(text)
-    if "你共携带" not in t:
+    lines = t.splitlines()
+    headers = [i for i, l in enumerate(lines) if "你共携带" in l]
+    if not headers:
         raise Halt("inventory_unavailable")
-    body = "\n".join(l for l in t.splitlines() if l.startswith("│"))
+    # 只解析最后一份背包回复。真实背包是带边框的完整表格，截断时不能当成空背包。
+    lines = lines[headers[-1]:]
+    header = lines[0]
+    t = "\n".join(lines)
+    structured = bool(re.search(r"\[\s*(?:装\s*备|财\s*宝|食\s*物|其\s*它)\s*\]", t))
+    if header.startswith("│") or structured:
+        end = next((i for i, l in enumerate(lines) if l.startswith("└")), None)
+        if end is None:
+            raise Halt("inventory_unavailable", "背包回复不完整")
+        lines = lines[:end]
+    body = "\n".join(l for l in lines if l.startswith("│"))
+    if not body:
+        raise Halt("inventory_unavailable", "背包表格缺失")
     inv = {}
     patterns = {
         "jitui": r"烤鸡腿\(Jitui\)",
@@ -200,10 +224,10 @@ def inventory(text):
         inv[k] = sum(int(m.group(1)) if m.group(1) else 1 for m in ms)
     inv["money"] = inv["gold"] * 10000 + inv["silver"] * 100 + inv["coin"]
     weight_pct = None
-    if "不到一成" in t:
+    if "不到一成" in header:
         weight_pct = 5
     else:
-        wm = re.search(r"(?:接近|约|已达|超过|不足)?([零一二三四五六七八九十\d]+)成", t)
+        wm = re.search(r"(?:接近|约|已达|超过|不足)?([零一二三四五六七八九十\d]+)成", header)
         if wm:
             raw_w = wm.group(1)
             if raw_w.isdigit():
@@ -287,6 +311,10 @@ class ContinuousTrainer:
         self.rest_count = 0
         self.recovering = False
         self.event_offset = None
+        self.last_failure = ""
+        self.pending_supply = False
+        self.supply_sleeping = False
+        self.supply_slept = False
 
     # ---------- 基础控制 ----------
     def log(self, msg):
@@ -373,6 +401,56 @@ class ContinuousTrainer:
             raise Halt("fainted")
         return t
 
+    @classmethod
+    def response_text(cls, text):
+        """记录失败时的实际回复；过滤公共频道和验证码链接。"""
+        lines = []
+        for line in clean(text or "").splitlines():
+            if line.startswith(("┌", "├", "└", "╭", "╰", "─")):
+                continue
+            line = re.sub(r"https?://\S+", "[链接已隐藏]", line)
+            lines.append(line)
+        return " ".join(lines)[:600] if lines else "<空回复>"
+
+    def log_failure(self, action, out, attempt=1):
+        detail = self.response_text(out)
+        self.last_failure = "%s：%s" % (action, detail)
+        self.log("失败 %s（第%d次）回复：%s" % (action, attempt, detail))
+        return self.last_failure
+
+    def fail(self, reason, action, out="", attempt=1):
+        raise Halt(reason, self.log_failure(action, out, attempt))
+
+    def retry_transient(self, action, out, attempt, interruptible=True):
+        """统一退避；明确因疲劳无法行动时，前往客店休息后重试。"""
+        detail = self.log_failure(action, out, attempt)
+        if FATIGUE_RE.search(clean(out or "")) and not self.supply_sleeping                 and not self.supply_slept:
+            self.supply_sleeping = True
+            self.supply_slept = True
+            previous = self.location
+            try:
+                self.confirm_location()
+                self.sleep_at_inn()
+                if previous in EDGES:
+                    self.go(previous)
+            finally:
+                self.supply_sleeping = False
+            return detail
+        delay = (6 if re.search(r"频繁|刚查看过", out or "") else 3) * (attempt + 1)
+        end_wait = min(delay, 20)
+        if getattr(self.bot, "asleep", False):
+            for _ in range(12):
+                self.wait(3, interruptible)
+                pulled = self.bot.pull() or ""
+                self.check_verification(pulled)
+                self.observe(clean(pulled))
+                if not getattr(self.bot, "asleep", False):
+                    self.sleeping = False
+                    break
+        else:
+            self.wait(end_wait, interruptible)
+        return detail
+
     def save_state(self, status, reason=None):
         d = {
             "status": status, "reason": reason, "pid": os.getpid(),
@@ -394,9 +472,12 @@ class ContinuousTrainer:
 
     # ---------- 状态检查 ----------
     def get_hp(self):
-        for attempt in range(3):
-            hp = ft.parse_hp(self.send("hp", 5))
-            if all(k in hp for k in ("食物", "饮水", "食物上限", "饮水上限", "潜能")):
+        out = ""
+        for attempt in range(5):
+            out = self.send("hp", 5)
+            hp = ft.parse_hp(out)
+            if all(k in hp for k in ("食物", "饮水", "食物上限", "饮水上限", "潜能")) \
+                    and hp["食物上限"] > 0 and hp["饮水上限"] > 0:
                 self.hp_last = hp
                 pot = hp["潜能"]
                 if self.baseline_potential is None:
@@ -414,8 +495,9 @@ class ContinuousTrainer:
                     self.location = None
                     raise Halt("fainted")
                 return hp
-            self.wait(2)
-        raise Halt("hp_unavailable")
+            if attempt < 4:
+                self.retry_transient("hp", out, attempt)
+        self.fail("hp_unavailable", "hp", out, 5)
 
     def skills(self):
         for attempt in range(3):
@@ -428,8 +510,9 @@ class ContinuousTrainer:
                 self.level["read"] = b
             if a is not None and b is not None:
                 return self.level
+            self.log_failure("skills", out, attempt + 1)
             self.wait(4)
-        raise Halt("skills_unavailable")
+        raise Halt("skills_unavailable", self.last_failure)
 
     def check_age(self, force=False):
         now = self.clock()
@@ -449,8 +532,9 @@ class ContinuousTrainer:
                 if self.stop_age is not None and age >= self.stop_age:
                     raise Halt("age_reached", "角色已满 %d 岁，停止练功以交给药浴任务" % age)
                 return
+            self.log_failure("score", out, attempt + 1)
             self.wait(3)
-        raise Halt("age_unavailable")
+        raise Halt("age_unavailable", self.last_failure)
 
     # ---------- 移动 ----------
     def look_location(self, interruptible=True):
@@ -467,41 +551,63 @@ class ContinuousTrainer:
             if room_title(last) == "三秦客栈":
                 self.location = None
                 return None, last
-            if attempt == 0:
-                self.log("位置暂未识别，稍后重试读取：%s" % (room_title(last) or "无房间回复"))
+            self.log_failure("look 位置识别", last, attempt + 1)
         self.location = None
         return None, last
 
     def move(self, d, dest, interruptible=True):
         origin = self.location
-        for attempt in range(3):
+        out = ""
+        looked = ""
+        for attempt in range(4):
             out = self.send(d, 4, interruptible=interruptible)
             k = identify(out)
-            if k != dest:
-                k, looked = self.look_location(interruptible=interruptible)
-                if k != dest and k == origin and any(
-                        s in out + looked for s in ("你正忙着", "你说话太快", "系统喘气中")):
-                    self.wait(3, interruptible)
-                    continue
             if k == dest:
                 self.location = dest
                 return
+            detail = self.log_failure("移动 %s -%s-> %s" % (origin, d, dest), out, attempt + 1)
+            k, looked = self.look_location(interruptible=interruptible)
+            if k == dest:
+                self.location = dest
+                return
+            if k == origin and origin is not None and (
+                    TRANSIENT_RE.search(out) or TRANSIENT_RE.search(looked) or not out.strip()):
+                if attempt < 3:
+                    self.retry_transient("重试移动 " + d, out or looked, attempt, interruptible)
+                    # 等待期间位置仍须重新确认，防止重复移动。
+                    k, looked = self.look_location(interruptible=interruptible)
+                    if k == dest:
+                        self.location = dest
+                        return
+                    if k == origin:
+                        continue
             self.location = k
-            raise Halt("navigation_failed", "%s -%s-> %s，实际位置 %s" %
-                       (origin, d, dest, k or room_title(out) or "未知"))
-        raise Halt("navigation_failed", "多次无法移动到 " + dest)
+            raise Halt("navigation_failed", "%s -%s-> %s，实际位置 %s；%s；look：%s" %
+                       (origin, d, dest, k or room_title(out) or "未知",
+                        detail, self.response_text(looked)))
+        raise Halt("navigation_failed", "多次无法移动到 %s；回复：%s；look：%s" %
+                   (dest, self.response_text(out), self.response_text(looked)))
 
     def go(self, dest, interruptible=True):
-        actual, text = self.look_location(interruptible)
-        if actual is None:
-            if room_title(text) == "三秦客栈":
-                self.return_from_changan()
-                actual = self.location
-            else:
-                raise Halt("unknown_location", room_title(text) or "未知")
-        self.location = actual
-        for d, nxt in route(actual, dest):
-            self.move(d, nxt, interruptible=interruptible)
+        for attempt in range(3):
+            actual, text = self.look_location(interruptible)
+            if actual is None:
+                if room_title(text) == "三秦客栈":
+                    self.return_from_changan()
+                    actual = self.location
+                else:
+                    self.fail("unknown_location", "look", text, attempt + 1)
+            self.location = actual
+            try:
+                for d, nxt in route(actual, dest):
+                    self.move(d, nxt, interruptible=interruptible)
+                return
+            except Halt as e:
+                # 仅在确认处于已知安全房间时重新规划，未知地点不盲目移动。
+                if e.reason != "navigation_failed" or self.location not in EDGES or attempt == 2:
+                    raise
+                self.log("寻路失败，确认位置后重试：%s" % e)
+                self.wait(3, interruptible)
 
     def return_from_changan(self):
         self.log("检测到长安三秦客栈，沿已验证路线返回扬州")
@@ -533,30 +639,41 @@ class ContinuousTrainer:
         self.go("square")
 
     def inv(self):
-        for _ in range(2):
+        out = ""
+        for attempt in range(4):
             out = self.send("i", 5)
             try:
                 return inventory(out)
             except Halt:
-                self.wait(2)
-        raise Halt("inventory_unavailable")
+                if attempt < 3:
+                    self.retry_transient("i", out, attempt)
+        self.fail("inventory_unavailable", "i", out, 4)
 
     # ---------- 补给 ----------
     def drop_empty_bones(self, inv=None):
-        """清理吃剩的空骨头(Bone)，避免占用物品栏和负重。"""
+        """清理吃剩的空骨头(Bone)，按实际背包确认丢弃结果。"""
         if inv is None:
             inv = self.inv()
-        bones = inv.get("bone", 0)
-        if bones <= 0:
-            return inv
-        dropped = 0
-        for _ in range(min(bones, 50)):
-            out = self.send("drop bone", 3)
-            if "没有" in out or "身上没有" in out:
+        initial = inv.get("bone", 0)
+        failures = 0
+        for _ in range(min(initial, 50)):
+            if inv.get("bone", 0) <= 0:
                 break
-            dropped += 1
-        inv = self.inv()
-        self.log("清理空骨头 dropped=%d 剩余bone=%d" % (dropped, inv.get("bone", 0)))
+            out = self.send("drop bone", 3)
+            if "你丢下" in out and not TRANSIENT_RE.search(out):
+                inv["bone"] -= 1
+                continue
+            failures += 1
+            self.log_failure("drop bone", out, failures)
+            inv = self.inv()
+            if inv.get("bone", 0) <= 0:
+                break
+            if failures >= 3:
+                break
+            self.retry_transient("drop bone 重试", out, failures - 1)
+        if initial:
+            inv = self.inv()
+            self.log("清理空骨头 原有=%d 剩余bone=%d" % (initial, inv.get("bone", 0)))
         return inv
 
     def ensure_money(self, min_copper, withdraw_silver=10):
@@ -572,15 +689,116 @@ class ContinuousTrainer:
         for amt in (needed_silver, 5, 2, 1):
             if amt <= needed_silver and amt not in candidates:
                 candidates.append(amt)
+        last = ""
         for amt in candidates:
-            out = self.send("qu %d silver" % amt, 4)
-            inv = self.inv()
+            for attempt in range(4):
+                if self.location != "bank":
+                    self.go("bank")
+                before = inv["money"]
+                cmd = "qu %d silver" % amt
+                last = self.send(cmd, 4)
+                inv = self.inv()
+                if inv["money"] > before:
+                    self.log("钱庄取款成功 现金=%d铜" % inv["money"])
+                    if inv["money"] >= min_copper:
+                        return inv
+                else:
+                    self.log_failure(cmd, last, attempt + 1)
+
+                if inv["money"] >= min_copper:
+                    return inv
+                if TRANSIENT_RE.search(last):
+                    if attempt < 3:
+                        self.retry_transient(cmd + " 重试", last, attempt)
+                        inv = self.inv()
+                        # 可能是之前的取款结果延迟显示。
+                        if inv["money"] >= min_copper:
+                            return inv
+                        continue
+                    break
+
+                if any(x in last for x in ("没有这么多", "不够", "钱不够", "存款不足", "余额不足")):
+                    break
+
+                # 取款回复不明时只复查背包，不盲目重复取款。
+                if inv["money"] <= before:
+                    self.wait(3)
+                    inv = self.inv()
+                    if inv["money"] >= min_copper:
+                        self.log("钱庄取款成功 现金=%d铜" % inv["money"])
+                        return inv
+                if inv["money"] > before:
+                    break
+                self.fail("no_money", cmd, last, attempt + 1)
             if inv["money"] >= min_copper:
-                self.log("钱庄取款成功 现金=%d铜" % inv["money"])
                 return inv
-            if not any(s in out for s in ("没有这么多", "不够", "不足")):
+            if TRANSIENT_RE.search(last):
                 break
-        raise Halt("no_money", "随身与钱庄现金不足，需要%d铜" % min_copper)
+            if inv["money"] > 0 and "取出" in last:
+                # 已取到一部分，继续使用较小金额补足。
+                continue
+        self.fail("no_money", "钱庄取款，需要%d铜" % min_copper, last)
+
+    def purchase_item(self, item, inv):
+        """购买前已确认位置；购买结果不明时用背包核对，避免重复扣款。"""
+        cmd = "buy " + item
+        key = item
+        price = 30 if item == "jitui" else 20
+        name = "鸡腿" if item == "jitui" else "酒袋"
+        last = ""
+        for attempt in range(4):
+            if self.location != "restaurant":
+                self.go("restaurant")
+            before = inv.get(key, 0)
+            before_money = inv["money"]
+            last = self.send(cmd, 4)
+            if "买下" in last and name in last:
+                inv[key] = before + 1
+                inv["money"] = max(0, before_money - price)
+                if item == "jitui":
+                    self.purchases += 1
+                return inv, "bought"
+
+            self.log_failure(cmd, last, attempt + 1)
+            self.wait(2)
+            after = self.inv()
+            diff = after.get(key, 0) - before
+            if diff > 0:
+                if item == "jitui":
+                    self.purchases += diff
+                return after, "bought"
+            inv = after
+            if after["money"] < before_money:
+                # 金额已变化但物品数量未确认，再读一次，避免重复购买。
+                self.wait(3)
+                inv = self.inv()
+                diff = inv.get(key, 0) - before
+                if diff > 0:
+                    if item == "jitui":
+                        self.purchases += diff
+                    return inv, "bought"
+                self.log_failure(cmd + " 金额变化但未确认物品", last, attempt + 1)
+                return inv, "uncertain"
+            if any(x in last for x in ("拿不动", "太重", "拿不下", "超重", "负重")):
+                return inv, "weight"
+            insufficient = any(x in last for x in ("钱不够", "钱不足", "没钱", "没有足够的钱", "不够钱"))
+            if insufficient:
+                return inv, "money"
+            transient = bool(TRANSIENT_RE.search(last)) or not last.strip()
+            # 店家暂时无回复也有限重试；永久错误保留日志并停止购买。
+            if not transient and any(x in last for x in ("卖完", "售罄", "没有货")):
+                transient = True
+            if not transient or attempt == 3:
+                return inv, "failed"
+            self.retry_transient(cmd + " 重试", last, attempt)
+            inv = self.inv()
+            diff = inv.get(key, 0) - before
+            if diff > 0:
+                if item == "jitui":
+                    self.purchases += diff
+                return inv, "bought"
+            self.last_purchase_reply = last
+        return inv, "failed"
 
     def buy_food(self, need_container=False):
         inv = self.drop_empty_bones(self.inv())
@@ -594,16 +812,19 @@ class ContinuousTrainer:
                     raise
                 inv = self.inv()
                 if inv["money"] < min_needed:
-                    inv = self.ensure_money(min_needed, withdraw_silver=2)
+                    raise
+                self.log("钱庄未能取满预计金额，使用现有现金购买：%s" % e.detail)
         self.trips += 1
         self.log("前往醉仙楼购买食物，现金=%d铜" % inv["money"])
         self.go("restaurant")
         if need_container:
-            if self.inv()["money"] < 20:
-                raise Halt("no_money", "无法购买水容器")
-            out = self.send("buy jiudai", 4)
-            if "买下" not in out:
-                raise Halt("purchase_failed", "buy jiudai")
+            inv = self.inv()
+            if inv["money"] < 20:
+                inv = self.ensure_money(min_needed, withdraw_silver=2)
+                self.go("restaurant")
+            inv, result = self.purchase_item("jiudai", inv)
+            if result != "bought":
+                self.fail("purchase_failed", "buy jiudai", self.last_failure)
         inv = self.inv()
         max_buy = self.buy_count
         weight = inv.get("weight_pct")
@@ -614,37 +835,48 @@ class ContinuousTrainer:
                 max_buy = min(max_buy, 6)
         count = min(max_buy, inv["money"] // 30)
         if count <= 0:
-            raise Halt("no_money")
+            inv = self.ensure_money(30, withdraw_silver=2)
+            self.go("restaurant")
+            count = min(max_buy, inv["money"] // 30)
         bought = 0
+        withdrew = False
         for _ in range(count):
-            before_food = food_count(inv)
-            out = self.send("buy jitui", 4)
-            if "买下" in out and "鸡腿" in out:
-                bought += 1
-                self.purchases += 1
-                inv["jitui"] += 1
+            if inv["money"] < 30:
+                if withdrew:
+                    break
+                withdrew = True
+                try:
+                    inv = self.ensure_money(30, withdraw_silver=2)
+                except Halt as e:
+                    if e.reason != "no_money" or food_count(inv) == 0:
+                        raise
+                    self.log("现金不足，保留已购食物：%s" % e.detail)
+                    break
+                self.go("restaurant")
+            before = food_count(inv)
+            inv, result = self.purchase_item("jitui", inv)
+            bought += max(0, food_count(inv) - before)
+            if result == "bought":
                 continue
-            if any(s in out for s in ("拿不动", "太重", "拿不下", "超重", "负重")):
-                self.log("接近负重上限，停止继续购买：%s" % self.short(out))
-                break
-            # 回复可能延迟，用背包确认，避免重复扣钱。
-            self.wait(2)
-            after = self.inv()
-            if food_count(after) > before_food:
-                diff = food_count(after) - before_food
-                bought += diff
-                self.purchases += diff
-                inv = after
-                continue
-            self.log("购买食物失败：%s" % self.short(out))
+            if result == "money" and not withdrew:
+                withdrew = True
+                inv = self.ensure_money(30, withdraw_silver=2)
+                self.go("restaurant")
+                before = food_count(inv)
+                inv, result = self.purchase_item("jitui", inv)
+                bought += max(0, food_count(inv) - before)
+                if result == "bought":
+                    continue
+            self.log("停止继续购买 reason=%s：%s" % (result, self.last_failure))
             break
         inv = self.inv()
         self.log("购买完成 bought=%d 剩余食物=%d 现金=%d铜" %
                  (bought, food_count(inv), inv["money"]))
-        if food_count(inv) == 0:
-            raise Halt("purchase_failed")
+        failed_detail = self.last_failure
         # 购买完成先回广场；若在读书，后续再进入客店。
         self.go("square")
+        if food_count(inv) == 0:
+            self.fail("purchase_failed", "购买后背包仍无食物", failed_detail or "<空回复>")
         return inv
 
     @staticmethod
@@ -661,120 +893,267 @@ class ContinuousTrainer:
         inv = self.inv()
         if not inv["jiudai"] and not inv["pot"]:
             self.buy_food(need_container=True)
+            inv = self.inv()
         self.trips += 1
         self.log("前往春来茶馆补清水")
-        for attempt in range(3):
+        last = ""
+        for attempt in range(4):
             self.go("tea")
-            hp = self.get_hp()
-            if hp["饮水"] < hp["饮水上限"] * 0.9:
-                self.send("drink", 4)
-            out = self.send("fillall", 4)
-            if "装满了清水" in out or any(
-                    self.container_state(c) == "water"
-                    for c in ("jiudai", "pot")):
+            last = self.send("fillall", 4)
+            inv = self.inv()
+            states = [self.container_state(c, inv) for c in ("jiudai", "pot") if inv.get(c)]
+            if "water" in states:
+                # 茶馆内直接喝茶，装好的清水留作随身备用。
                 hp = self.get_hp()
-                for _ in range(4):
+                failures = 0
+                for _ in range(8):
                     if hp["饮水"] >= hp["饮水上限"] * 0.9:
                         break
-                    self.send("drink", 4)
+                    container = next((c for c in ("jiudai", "pot")
+                                      if self.container_state(c, inv) == "water"), None)
+                    out = self.send("drink", 4)
                     new = self.get_hp()
                     if new["饮水"] <= hp["饮水"]:
-                        hp = new
-                        break
+                        failures += 1
+                        self.log_failure("drink", out, failures)
+                        if any(x in out for x in ("喝饱", "喝太多", "太饱", "喝不下")):
+                            hp = new
+                            break
+                        if failures >= 4:
+                            hp = new
+                            break
+                        if TRANSIENT_RE.search(out):
+                            self.retry_transient("drink 重试", out, failures - 1)
+                            self.go("tea")
+                        elif container:
+                            out2 = self.send("drink " + container, 4)
+                            new = self.get_hp()
+                            if new["饮水"] <= hp["饮水"]:
+                                self.log_failure("drink " + container, out2, failures)
+                        else:
+                            self.wait(3)
                     hp = new
+                # 补用过随身容器时再装一次，保证离开时容器有水。
+                if any(self.container_state(c, inv) != "water"
+                       for c in ("jiudai", "pot") if inv.get(c)):
+                    refill = self.send("fillall", 4)
+                    states = [self.container_state(c, inv)
+                              for c in ("jiudai", "pot") if inv.get(c)]
+                    if "water" not in states:
+                        last = refill
+                        self.retry_transient("fillall", refill, attempt)
+                        continue
+                if hp["饮水"] < hp["饮水上限"] * 0.45:
+                    self.fail("water_low", "茶馆饮水后仍不足", self.last_failure or str(hp["饮水"]))
                 self.log("清水补充完成 water=%s/%s" % (hp["饮水"], hp["饮水上限"]))
                 self.go("square")
                 return
-            self.log("补水未成功，第%d次：%s" % (attempt + 1, self.short(out)))
-            self.wait(3)
-        raise Halt("water_refill_failed")
+            last_state = last
+            self.log_failure("fillall", last_state, attempt + 1)
+            if attempt < 3:
+                self.retry_transient("fillall 重试", last_state, attempt)
+        self.fail("water_refill_failed", "fillall", last, 4)
 
-    def container_state(self, c):
-        inv = self.inv()
+    def container_state(self, c, inv=None):
+        if inv is None:
+            inv = self.inv()
         if not inv.get(c):
             return "missing"
-        out = self.send("look " + c, 4)
-        if re.search(r"(清水|茶水|温泉水)", out) and "里面" in out:
-            return "water"
-        if re.search(r"(米酒|水酒)", out) and "里面" in out:
-            return "alcohol"
-        return "empty"
+        out = ""
+        for attempt in range(4):
+            out = self.send("look " + c, 4)
+            contents = "\n".join(l for l in out.splitlines() if "里面" in l)
+            if re.search(r"(清水|茶水|温泉水)", contents):
+                return "water"
+            if re.search(r"(米酒|水酒|酒)", contents):
+                return "alcohol"
+            if re.search(r"空的|空空|是空|已经空|没有(?:装|水)|什么也没有|什么都没有", out):
+                return "empty"
+            # 空容器的完整描述可能没有「里面」这一行。
+            name = "Jiudai" if c == "jiudai" else "Pot"
+            if name.lower() in out.lower() and "大致看来" in out and not contents \
+                    and not TRANSIENT_RE.search(out):
+                return "empty"
+            self.log_failure("look " + c, out, attempt + 1)
+            if any(x in out for x in ("你身上没有", "这里没有")):
+                return "missing"
+            if attempt < 3:
+                self.retry_transient("look " + c + " 重试", out, attempt)
+        self.fail("container_unavailable", "look " + c, out, 4)
 
-    def maintain(self, force=False):
-        hp = self.get_hp()
-        inv = None
-        fmax, wmax = hp["食物上限"], hp["饮水上限"]
-
-        if hp["食物"] < fmax * 0.55 or force:
-            inv = self.drop_empty_bones(self.inv())
-            bought_this_round = False
-            for _ in range(40):
-                if hp["食物"] >= fmax * 0.90:
+    def supply_food(self, hp):
+        inv = self.drop_empty_bones(self.inv())
+        purchases = 0
+        failures = 0
+        missing = 0
+        for _ in range(40):
+            if hp["食物"] >= hp["食物上限"] * 0.90:
+                break
+            food = next((k for k in EDIBLE_FOODS if inv.get(k, 0) > 0), None)
+            if food is None or missing >= 2:
+                if purchases >= 1 and food is None:
+                    self.log_failure("进食", "购买后仍无可用食物；" + self.last_failure, failures + 1)
                     break
-                food = next((k for k in EDIBLE_FOODS if inv.get(k, 0) > 0), None)
-                if food is None:
-                    if bought_this_round:
-                        break
-                    inv = self.buy_food()
-                    bought_this_round = True
-                    hp = self.get_hp()
-                    continue
-                out = self.send("eat " + food, 4)
-                if any(s in out for s in ("吃得干干净净", "没有", "没什么好吃")):
-                    inv = self.drop_empty_bones(self.inv())
-                new = self.get_hp()
-                if new["食物"] <= hp["食物"]:
-                    if any(s in out for s in ("太饱", "吃不下", "吃饱")):
-                        hp = new
-                        break
-                    self.log("进食未增加：%s" % self.short(out))
-                    self.wait(3)
-                    inv = self.drop_empty_bones(self.inv())
-                    retry_food = next((k for k in EDIBLE_FOODS if inv.get(k, 0) > 0), None)
-                    if retry_food is None:
-                        if not bought_this_round:
-                            inv = self.buy_food()
-                            bought_this_round = True
-                            hp = self.get_hp()
-                            continue
-                        hp = new
-                        break
-                    self.send("eat " + retry_food, 4)
-                    new = self.get_hp()
-                    if new["食物"] <= hp["食物"]:
-                        if new["食物"] < fmax * 0.25:
-                            raise Halt("food_low", str(new["食物"]))
-                        hp = new
-                        break
-                hp = new
-            if inv is not None and inv.get("bone", 0) > 0:
-                self.drop_empty_bones(inv)
-
-        if hp["饮水"] < wmax * 0.55 or force:
-            refilled = False
-            for _ in range(30):
-                if hp["饮水"] >= wmax * 0.90:
+                if purchases >= 2:
                     break
-                container = next((c for c in ("jiudai", "pot")
-                                  if self.container_state(c) == "water"), None)
-                if container is None:
-                    if refilled:
-                        break
-                    self.refill_water()
-                    refilled = True
-                    hp = self.get_hp()
-                    continue
-                out = self.send("drink " + container, 4)
+                inv = self.buy_food()
+                purchases += 1
+                missing = 0
                 hp = self.get_hp()
-                if any(s in out for s in ("喝饱", "喝太多")):
-                    break
+                continue
+            out = self.send("eat " + food, 4)
+            new = self.get_hp()
+            if new["食物"] > hp["食物"]:
+                hp = new
+                failures = 0
+                missing = 0
+                if "吃得干干净净" in out or "没有" in out or TRANSIENT_RE.search(out):
+                    inv = self.drop_empty_bones(self.inv())
+                continue
 
-        # 随身食物用完后提前购买，避免等到饥饿。
-        if hp["食物"] < fmax * 0.55:
-            raise Halt("food_low", str(hp["食物"]))
-        if hp["饮水"] < wmax * 0.45:
-            raise Halt("water_low", str(hp["饮水"]))
+            failures += 1
+            self.log_failure("eat " + food, out, failures)
+            hp = new
+            if any(x in out for x in ("太饱", "吃不下", "吃饱了", "已经饱")):
+                break
+            # 状态可能延迟；先刷新，避免把已成功的进食再次执行。
+            if not out.strip() or "咬了几口" in out or "吃得干干净净" in out:
+                self.wait(3)
+                refreshed = self.get_hp()
+                if refreshed["食物"] > hp["食物"]:
+                    hp = refreshed
+                    failures = 0
+                    inv = self.drop_empty_bones(self.inv())
+                    continue
+            if "你身上没有" in out or "啃" in out or "没什么好吃" in out:
+                missing += 1
+            if failures >= 4:
+                break
+            if failures < 4 and (TRANSIENT_RE.search(out) or out.strip()):
+                self.retry_transient("eat " + food + " 重试", out, failures - 1)
+            inv = self.drop_empty_bones(self.inv())
+        if inv.get("bone", 0) > 0:
+            self.drop_empty_bones(inv)
         return hp
+
+    def supply_water(self, hp):
+        inv = self.inv()
+        refilled = False
+        failures = 0
+        for _ in range(30):
+            if hp["饮水"] >= hp["饮水上限"] * 0.90:
+                break
+            container = next((c for c in ("jiudai", "pot")
+                              if self.container_state(c, inv) == "water"), None)
+            if container is None:
+                if refilled:
+                    self.log_failure("饮水", self.last_failure or "补充清水后仍无可用容器", failures + 1)
+                    break
+                self.refill_water()
+                refilled = True
+                hp = self.get_hp()
+                inv = self.inv()
+                continue
+            out = self.send("drink " + container, 4)
+            new = self.get_hp()
+            if new["饮水"] > hp["饮水"]:
+                hp = new
+                failures = 0
+                continue
+            hp = new
+            failures += 1
+            self.log_failure("drink " + container, out, failures)
+            if any(x in out for x in ("喝饱", "喝太多", "太饱", "喝不下")):
+                break
+            if failures >= 4:
+                break
+            self.retry_transient("drink " + container + " 重试", out, failures - 1)
+            inv = self.inv()
+            # 容器未空但当前容器无法饮用，尝试另一个容器。
+            if failures >= 2:
+                other = "pot" if container == "jiudai" else "jiudai"
+                if self.container_state(other, inv) == "water":
+                    other_out = self.send("drink " + other, 4)
+                    new = self.get_hp()
+                    if new["饮水"] <= hp["饮水"]:
+                        self.log_failure("drink " + other, other_out, failures)
+                    hp = new
+        return hp
+
+    def maintain(self, force=False, stock=False):
+        """统一补给入口。任一项补给消耗时间后，重新核对另一项。"""
+        self.supply_slept = False
+        trips_before = self.trips
+        for attempt in range(2):
+            try:
+                hp = self.get_hp()
+                initial = True
+                did_supply = False
+                for cycle in range(3):
+                    if hp["食物"] < hp["食物上限"] * 0.55 or (force and initial):
+                        hp = self.supply_food(hp)
+                        did_supply = True
+                    if hp["饮水"] < hp["饮水上限"] * 0.55 or (force and initial):
+                        hp = self.supply_water(hp)
+                        did_supply = True
+                    initial = False
+
+                    # 食物吃完或切换读书模式时提前备货，后续仍可直接补给。
+                    if stock or did_supply:
+                        inv = self.drop_empty_bones(self.inv())
+                        if food_count(inv) == 0:
+                            self.log("随身已无新鲜食物，提前购买备用食物")
+                            self.buy_food()
+                            did_supply = True
+                            hp = self.get_hp()
+                        stock = False
+
+                    # 使用各补给步骤最后一次读取的状态，避免连续重复查询 hp。
+                    food_low = hp["食物"] < hp["食物上限"] * 0.55
+                    water_low = hp["饮水"] < hp["饮水上限"] * 0.55
+                    if not food_low and not water_low:
+                        break
+                    self.log("补给后复查仍不足，第%d次：食物=%s/%s 饮水=%s/%s；最近失败：%s" %
+                             (cycle + 1, hp["食物"], hp["食物上限"],
+                              hp["饮水"], hp["饮水上限"], self.last_failure or "无"))
+                    # 饮水已达到可继续练功的下限，且本轮已尝试补水，不因少量饮水差异反复补给。
+                    if not food_low and hp["饮水"] >= hp["饮水上限"] * 0.45 and cycle >= 1:
+                        break
+
+                if hp["食物"] < hp["食物上限"] * 0.55:
+                    self.fail("food_low", "食物=%s/%s" % (hp["食物"], hp["食物上限"]),
+                              self.last_failure or "多次补给后食物仍不足")
+                if hp["饮水"] < hp["饮水上限"] * 0.45:
+                    self.fail("water_low", "饮水=%s/%s" % (hp["饮水"], hp["饮水上限"]),
+                              self.last_failure or "多次补给后饮水仍不足")
+
+                if self.trips != trips_before:
+                    desired = "bed" if self.mode == "read" and not self.recovering else "square"
+                    if desired == "bed" and self.location != "bed":
+                        self.training_location()
+                    elif desired == "square" and self.location != "square":
+                        self.go("square")
+                    # 返回途中仍会消耗食物和饮水。
+                    hp = self.get_hp()
+                    if hp["食物"] < hp["食物上限"] * 0.55:
+                        self.log("返回后食物低于阈值，继续进食")
+                        hp = self.supply_food(hp)
+                    if hp["饮水"] < hp["饮水上限"] * 0.55:
+                        hp = self.supply_water(hp)
+                    if desired == "bed" and self.location != "bed":
+                        self.training_location()
+                    if hp["食物"] < hp["食物上限"] * 0.55:
+                        self.fail("food_low", "返回后食物", self.last_failure or str(hp["食物"]))
+                    if hp["饮水"] < hp["饮水上限"] * 0.45:
+                        self.fail("water_low", "返回后饮水", self.last_failure or str(hp["饮水"]))
+                return hp
+            except Halt as e:
+                recoverable = ("hp_unavailable", "inventory_unavailable", "container_unavailable")
+                self.log("补给中断 reason=%s detail=%s" % (e.reason, e.detail))
+                if e.reason not in recoverable or attempt == 1:
+                    raise
+                self.log("补给遇到临时读取失败，等待后重新检查食物和饮水")
+                self.wait(10)
 
     # ---------- 体能恢复 ----------
     def read_vitals(self, allow_missing=False):
@@ -797,9 +1176,10 @@ class ContinuousTrainer:
                     self.hp_last.update({"气血": qi, "气血上限": max_qi,
                                          "精神": jing, "精神上限": max_jing, "潜能": pot})
                     return self.hp_last, eff_qi
+            self.log_failure("hpbrief", out, attempt + 1)
             if allow_missing:
                 return None
-        raise Halt("hp_unavailable", "无法读取气血，停止练功")
+        raise Halt("hp_unavailable", "无法读取气血，停止练功；回复：" + self.response_text(out))
 
     @staticmethod
     def low_vitals(hp):
@@ -969,8 +1349,10 @@ class ContinuousTrainer:
     def switch_read(self, why):
         self.log("切换到免费阅读《说文解字》，原因=%s dodge=%s" % (why, self.level["climb"]))
         self.mode = "read"
-        if not self.inv()["shu"]:
-            raise Halt("no_book")
+        self.pending_supply = True
+        inv = self.inv()
+        if not inv["shu"]:
+            raise Halt("no_book", "背包中没有说文解字")
 
     def training_location(self):
         # 读书时留在客店里间，可连续睡觉和阅读，减少重复住宿费用。
@@ -1021,7 +1403,12 @@ class ContinuousTrainer:
                         last_maintenance = -1e9
                         progress_at = self.clock()
 
-                    if self.clock() - last_maintenance >= 45:
+                    if self.pending_supply:
+                        self.log("切换读书模式，进入客店前检查食物和饮水")
+                        self.maintain(stock=True)
+                        self.pending_supply = False
+                        last_maintenance = self.clock()
+                    elif self.clock() - last_maintenance >= 45:
                         self.maintain()
                         last_maintenance = self.clock()
                     self.training_location()
@@ -1050,6 +1437,9 @@ class ContinuousTrainer:
                         else:
                             status = ft.classify_read(out)
                     self.iterations += 1
+                    if re.search(r"你(?:现在)?(?:觉得)?(?:很饿|肚子饿|肚子好饿|饿了|太饿|口渴|很渴|太渴)", out):
+                        self.log_failure("练功时需要补给", out)
+                        last_maintenance = -1e9
 
                     if self.rest_needed:
                         self.rest_recover(self.rest_needed)
@@ -1084,6 +1474,7 @@ class ContinuousTrainer:
                         self.sleep_at_inn()
                         # 重新读取睡眠后的状态，避免沿用睡前的「极度疲倦」而反复付费住宿。
                         self.get_hp()
+                        last_maintenance = -1e9
                         progress_at = self.clock()
                     elif status in ("other", "no_tree", "no_progress", "fullme"):
                         failed_replies += 1
