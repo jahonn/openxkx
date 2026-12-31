@@ -166,11 +166,25 @@ def identify(text):
                 "inn2": ("客店二楼的走廊",),
                 "bed": ("十几张小木床",),
             }
+            compact = re.sub(r"\s+", "", t)
+            if k == "inn" and "这是一家价钱低廉的客栈" in compact and "客店的主人从不露面" in compact:
+                return k
             if not any(m in t for m in markers[k]):
                 return None
         return k
     for k in candidates:
         if any(m in t for m in MARKERS[k]):
+            return k
+    # 长时间未 fullme 时游戏省略小地图，改用长描述区分同名街道。
+    descriptions = {
+        "north1": ("东边是一家生意兴隆的客栈", "东南边新开了一个比武场", "一家钱庄"),
+        "north2": ("太白遗风", "那就是天下学武之人所共同敬仰的武庙"),
+        "south1": ("南大街乃是城里的繁华地段", "墙上写着一个大大的「当」字", "最大的一家赌场"),
+        "south2": ("南边通往南城门", "西边是一家顾客众多的茶馆", "天下闻名的丽春院"),
+    }
+    compact = re.sub(r"\s+", "", t)
+    for k in candidates:
+        if k in descriptions and all(part in compact for part in descriptions[k]):
             return k
     return None
 
