@@ -411,3 +411,89 @@ class AnsiAndStudyTest(unittest.TestCase):
 
         bot.send = send
         self.assertEqual(s.study_sword_book(), "level_up")
+
+
+class FreeCaiqiIdleTest(unittest.TestCase):
+    def test_maybe_free_caiqi_skips_outside_window(self):
+        s, bot, clock = make()
+        orig_send = bot.send
+
+        def send(cmd, wait=3.0, quiet=0.5):
+            if cmd == "time":
+                bot.cmds.append(cmd)
+                return "现在是侠纪年十二月三十一日 下午时分。\n> \n"
+            return orig_send(cmd, wait=wait, quiet=quiet)
+
+        bot.send = send
+        self.assertFalse(s.maybe_free_caiqi({"food": 250, "water": 250, "pot": 477}))
+        self.assertIn("time", bot.cmds)
+        self.assertEqual(s.caiqi_cooldown_until, 0.0)
+
+    def test_maybe_free_caiqi_runs_in_open_window_and_sets_cooldown(self):
+        from menpai.wudang import free_caiqi as fc
+        s, bot, clock = make()
+        clock.t = 2000.0
+        orig_send = bot.send
+
+        def send(cmd, wait=3.0, quiet=0.5):
+            if cmd == "time":
+                bot.cmds.append(cmd)
+                return "现在是侠纪年十二月三十一日 正午时分。\n> \n"
+            return orig_send(cmd, wait=wait, quiet=quiet)
+
+        bot.send = send
+        calls = []
+
+        class StubCaiqi:
+            def __init__(self, *args, **kwargs):
+                calls.append("init")
+            def run(self, wait_minutes=0):
+                calls.append(("run", wait_minutes))
+                return {
+                    "ok": True,
+                    "home": True,
+                    "before": {"taoism": 83.84, "max_neili": 1153, "max_jingli": 1162, "pot": 477},
+                    "after": {"taoism": 83.92, "max_neili": 1156, "max_jingli": 1163, "pot": 477},
+                }
+
+        orig_cls = fc.FreeCaiqi
+        fc.FreeCaiqi = StubCaiqi
+        try:
+            ok = s.maybe_free_caiqi({"food": 250, "water": 250, "pot": 477})
+            self.assertTrue(ok)
+            self.assertEqual(calls, ["init", ("run", 0)])
+            self.assertEqual(s.caiqi_cooldown_until, 2000.0 + sp.CAIQI_COOLDOWN_OK)
+            self.assertIn("wield qingfeng sword", bot.cmds)
+            calls.clear()
+            self.assertFalse(s.maybe_free_caiqi({"food": 250, "water": 250, "pot": 477}))
+            self.assertEqual(calls, [])
+        finally:
+            fc.FreeCaiqi = orig_cls
+
+    def test_maybe_free_caiqi_handles_stop_and_backs_off(self):
+        from menpai.wudang import free_caiqi as fc
+        s, bot, clock = make()
+        clock.t = 3000.0
+        orig_send = bot.send
+
+        def send(cmd, wait=3.0, quiet=0.5):
+            if cmd == "time":
+                bot.cmds.append(cmd)
+                return "现在是侠纪年十二月三十一日 午夜时分。\n> \n"
+            return orig_send(cmd, wait=wait, quiet=quiet)
+
+        bot.send = send
+
+        class StopCaiqi:
+            def __init__(self, *args, **kwargs):
+                pass
+            def run(self, wait_minutes=0):
+                raise fc.Stop("气血或精神不足 80%，不出发")
+
+        orig_cls = fc.FreeCaiqi
+        fc.FreeCaiqi = StopCaiqi
+        try:
+            self.assertFalse(s.maybe_free_caiqi({"food": 250, "water": 250, "pot": 477}))
+            self.assertEqual(s.caiqi_cooldown_until, 3000.0 + sp.CAIQI_COOLDOWN_RETRY)
+        finally:
+            fc.FreeCaiqi = orig_cls

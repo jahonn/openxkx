@@ -50,6 +50,9 @@ STUDY_SWORD_BATCHES = 15    # du sword book for 12 per batch (zero potential)
 DODGE_BATCHES = 10          # lian dodge 15 per batch (zero potential)
 TUNA_BATCHES = 6            # tuna 100 per batch (zero potential)
 IDLE_RECHECK = 15 * 60      # both blocked & no potential: recheck interval
+CAIQI_COOLDOWN_OK = 10 * 60 # wait before next free 子午采气 after success
+CAIQI_COOLDOWN_RETRY = 5 * 60 # backoff after refused/failed free 采气
+IDLE_SLEEP = 60             # check supplies/time every minute so 2-min 子/午 window is not missed
 CHA_GAP = 12.0              # cha/skills share a throttle (「你不是刚查看过吗？」) of up to ~11 s
 CHA_TRIES = 4
 SHORT_RETRY = 60            # unconfirmed learning outcome: retry soon, not after IDLE_RECHECK
@@ -435,6 +438,7 @@ class Sustain:
         self.sword_book_capped = False
         self.dodge_blocked = False
         self.tuna_capped = False
+        self.caiqi_cooldown_until = 0.0
 
     # ---- io
     def send(self, cmd, wait=3.0, quiet=0.5):
@@ -1260,8 +1264,64 @@ class Sustain:
             self.cycles, sid, lv, blocked, st.get("food"), st.get("water"), st.get("pot"), self.stall))
         self.wield()
 
+    def maybe_free_caiqi(self, st):
+        """During idle, perform free timed 采气 at 天柱峰下 when in 子/午时辰."""
+        if self.clock() < self.caiqi_cooldown_until:
+            return False
+        food = st.get("food") if st else None
+        water = st.get("water") if st else None
+        if food is None or water is None or food < FOOD_LOW or water < WATER_LOW:
+            return False
+        from menpai.wudang import free_caiqi as fc
+        period = fc.game_period(self.send("time", wait=2.5, quiet=0.5))
+        if not fc.is_open(period):
+            return False
+        if self.fullme_fn is not None:
+            try:
+                self.fullme_fn()
+            except Exception as e:
+                log("free caiqi pre-fullme error %s" % type(e).__name__)
+        log("free caiqi: open period (%s); starting timed gather at 天柱峰下" % period)
+        result = {}
+        try:
+            job = fc.FreeCaiqi(self.bot, BASE_DIR, clock=self.clock, sleep=self.sleep, max_minutes=8)
+            result = job.run(wait_minutes=0)
+        except fc.Stop as e:
+            result = {"ok": False, "reason": str(e)}
+            log("free caiqi: stopped (%s)" % e)
+        finally:
+            self.room = None
+        if result.get("ok"):
+            self.caiqi_cooldown_until = self.clock() + CAIQI_COOLDOWN_OK
+            before = result.get("before") or {}
+            after = result.get("after") or {}
+            log("free caiqi: ok taoism=%s->%s max_neili=%s->%s max_jingli=%s->%s pot=%s->%s" % (
+                before.get("taoism"), after.get("taoism"),
+                before.get("max_neili"), after.get("max_neili"),
+                before.get("max_jingli"), after.get("max_jingli"),
+                before.get("pot"), after.get("pot"),
+            ))
+        else:
+            self.caiqi_cooldown_until = self.clock() + CAIQI_COOLDOWN_RETRY
+            reason = str(result.get("reason") or "not_completed")
+            log("free caiqi: not completed (reason=%s)" % reason)
+            if "验证" in reason and self.fullme_fn is not None:
+                try:
+                    self.fullme_fn()
+                except Exception as e:
+                    log("free caiqi post-verify fullme error %s" % type(e).__name__)
+        if not result.get("home") and self.look() != "kefang_sleep":
+            try:
+                fc.FreeCaiqi(self.bot, BASE_DIR, clock=self.clock, sleep=self.sleep, max_minutes=5).home()
+            except fc.Stop as e:
+                log("free caiqi: return home failed (%s)" % e)
+            self.room = None
+        if self.look() != "kefang_sleep":
+            self.goto("kefang_sleep")
+        self.wield()
+        return bool(result.get("ok"))
+
     def idle_tick(self):
-        """Both skills blocked and no potential: stay safe, keep supplies."""
         if self.look() != "kefang_sleep":
             self.goto("kefang_sleep")
         supplied = self.supply()
@@ -1270,10 +1330,11 @@ class Sustain:
             self.require_supplies(supplied)
         st = self.hp() or {}
         log("idle: food=%s water=%s pot=%s" % (st.get("food"), st.get("water"), st.get("pot")))
+        if self.guarded:
+            self.maybe_free_caiqi(st)
         # Do not clear idle_until here: if learning failed while potential looked
         # sufficient, retrying every cycle would spin. Wait for the recheck time.
-        self.sleep(120)
-
+        self.sleep(IDLE_SLEEP)
 
 def online(bot):
     try:
