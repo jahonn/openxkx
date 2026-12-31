@@ -423,7 +423,7 @@ class ContinuousTrainer:
 
     def retry_transient(self, action, out, attempt, interruptible=True):
         """统一退避；明确因疲劳无法行动时，前往客店休息后重试。"""
-        detail = self.log_failure(action, out, attempt)
+        detail = self.log_failure(action, out, attempt + 1)
         if FATIGUE_RE.search(clean(out or "")) and not self.supply_sleeping                 and not self.supply_slept:
             self.supply_sleeping = True
             self.supply_slept = True
