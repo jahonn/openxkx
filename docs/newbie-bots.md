@@ -147,3 +147,21 @@ OPENXKX_DIR=/path/to/account python3 -m quests.newbie_village status
 OPENXKX_DIR=/path/to/account python3 -m quests.newbie_village plan
 OPENXKX_DIR=/path/to/account python3 -m quests.newbie_village run --gift "22 20 22 16 30 20" --dest changan
 ```
+
+## 武当天柱峰下自由采气 `menpai/wudang/free_caiqi.py`
+
+依据 2026-12-31 13:32（北京时间）更新的 Wiki [门派任务](https://pkuxkx.net/wiki/task/menpai)：没有采气任务时，子午时辰也可以采气，增加道家养生术，但不领门派任务奖励。该脚本只做自由采气，不询问冲虚道长，不接侠客任务，不消耗潜能。
+
+- 从武当东侧休息客房出发，经后门、南天门、乌鸦岭到天柱峰下；每一步核对房间，三段同名山路按出口区分。启动前需要气血、精神至少 80%，食物和饮水至少 40%。
+- 非午夜、正午时默认留在原地；`--wait-minutes N` 可等待。加 `--wait-at-peak` 会先走到天柱峰下再等。采气完成后原路返回客房。
+- 遇到停止文件 `free_caiqi.stop`、SIGTERM/SIGINT 或超时时返回客房；游戏要求验证时立即停止。运行期间持有该角色的 `sustain.lock`，日志为 `free_caiqi.log`。
+
+```bash
+export OPENXKX_DIR=/path/to/account
+python3 -m menpai.wudang.free_caiqi status
+python3 -m menpai.wudang.free_caiqi run --max-minutes 20
+python3 -m menpai.wudang.free_caiqi run --wait-at-peak --wait-minutes 10 --max-minutes 14
+python3 -m menpai.wudang.free_caiqi home
+```
+
+2026-12-31 14:35（北京时间）实测一轮：一位 18 岁武当弟子的道家养生术从 83.76 升至 83.84，最大内力 1150 → 1153，最大精力 1161 → 1162，经验和潜能均未变化。之前的内力和精力已显示达到瓶颈，自由采气仍略有增加。旧 Wiki 描述的从后门进入密林的随机迷宫，与实测经南天门的路线不同。
