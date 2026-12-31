@@ -94,8 +94,9 @@ REST_UNTIL = 0.90
 
 
 def verification(text):
+    # 公共频道的红包等消息也可能带 fullme 链接，只判断服务器发给本人的提示。
     t = clean(text)
-    return "fullme.pkuxkx.net/robot.php" in ft.strip_ansi(text) or "我看你是机器人吧" in t
+    return "fullme.pkuxkx.net/robot.php" in t or "我看你是机器人吧" in t
 
 
 class Halt(Exception):
@@ -120,12 +121,18 @@ def clean(text):
     return "\n".join(out)
 
 
+# 房间标题后可能带星标或天气标记，如「客店 - ★」「北大街 - [晴朗]」。
+ROOM_TITLE_RE = re.compile(
+    r"^([\u4e00-\u9fff]{1,12})\s+-\s*(?:[★☆]\s*)?(?:\[[^\]\n]{1,12}\]\s*)?$",
+    re.M)
+
+
 def identify(text):
     t = clean(text)
     # 先按房间标题判断；小地图也可能显示相邻房间名称。
     rooms = []
     for line in t.splitlines():
-        m = re.match(r"^([\u4e00-\u9fff]{1,12})\s+-\s*$", line)
+        m = ROOM_TITLE_RE.match(line)
         if m:
             rooms.append(m.group(1))
     room = rooms[-1] if rooms else None
@@ -156,7 +163,7 @@ def identify(text):
 
 
 def room_title(text):
-    names = re.findall(r"^([\u4e00-\u9fff]{1,12})\s+-\s*$", clean(text), re.M)
+    names = ROOM_TITLE_RE.findall(clean(text))
     return names[-1] if names else None
 
 
@@ -973,7 +980,10 @@ class ContinuousTrainer:
                         raise Halt("no_read_here", self.location or "")
 
                     if tired:
+                        self.log("角色疲倦，前往客店里间睡觉：%s" % self.hp_last.get("状态", ""))
                         self.sleep_at_inn()
+                        # 重新读取睡眠后的状态，避免沿用睡前的「极度疲倦」而反复付费住宿。
+                        self.get_hp()
                         progress_at = self.clock()
                     elif status in ("other", "no_tree", "no_progress", "fullme"):
                         failed_replies += 1
