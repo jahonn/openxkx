@@ -43,12 +43,14 @@ MARKERS = {
     "tea": ("春来茶馆",),
     "station": ("扬州当地的一家马车行",),
     "northgate": ("城墙脚下-----北门-----城北军营",),
+    "bank": ("扬州钱庄---北大街", "钱庄老板"),
 }
 ROOM_NAMES = {
     "square": "中央广场", "north1": "北大街", "north2": "北大街",
     "restaurant": "醉仙楼", "inn": "客店", "inn2": "客店二楼",
     "bed": "客店里间", "south1": "南大街", "south2": "南大街",
     "tea": "春来茶馆", "station": "中原马车行", "northgate": "北门",
+    "bank": "扬州钱庄",
 }
 EDGES = {}
 
@@ -63,6 +65,7 @@ link("north1", "n", "north2", "s")
 link("north2", "e", "restaurant", "w")
 link("north2", "n", "northgate", "s")
 link("north1", "e", "inn", "w")
+link("north1", "w", "bank", "e")
 link("inn", "up", "inn2", "down")
 link("inn2", "enter", "bed", "out")
 link("square", "s", "south1", "n")
@@ -79,8 +82,8 @@ SANQIN_ROUTE = [
 ALLOWED = re.compile(
     r"^(?:n|s|e|w|up|down|enter|out|look|hp|hpbrief|skills|i|score|mudage|save|"
     r"look (?:jiudai|pot)|climb tree|du shu for [1-9][0-9]?|sleep|"
-    r"eat (?:jitui|hu bing|bone)|drink(?: (?:jiudai|pot))?|fillall|"
-    r"buy (?:jitui|jiudai)|gu yangzhou|qu yangzhou|xia)$"
+    r"eat (?:jitui|hu bing)|drop bone|drink(?: (?:jiudai|pot))?|fillall|"
+    r"buy (?:jitui|jiudai)|check|qu [1-9][0-9]? silver|gu yangzhou|qu yangzhou|xia)$"
 )
 
 
@@ -167,8 +170,15 @@ def room_title(text):
     return names[-1] if names else None
 
 
+EDIBLE_FOODS = ("jitui", "hu bing")
+WEIGHT_CHENG = {
+    "零": 0, "一": 10, "二": 20, "三": 30, "四": 40,
+    "五": 50, "六": 60, "七": 70, "八": 80, "九": 90, "十": 100,
+}
+
+
 def inventory(text):
-    """只读取背包表格，返回各物品数量。"""
+    """只读取背包表格，返回各物品数量与负重百分比。"""
     t = clean(text)
     if "你共携带" not in t:
         raise Halt("inventory_unavailable")
@@ -189,11 +199,24 @@ def inventory(text):
         ms = list(re.finditer(p + r"(?:×(\d+))?", body, re.I))
         inv[k] = sum(int(m.group(1)) if m.group(1) else 1 for m in ms)
     inv["money"] = inv["gold"] * 10000 + inv["silver"] * 100 + inv["coin"]
+    weight_pct = None
+    if "不到一成" in t:
+        weight_pct = 5
+    else:
+        wm = re.search(r"(?:接近|约|已达|超过|不足)?([零一二三四五六七八九十\d]+)成", t)
+        if wm:
+            raw_w = wm.group(1)
+            if raw_w.isdigit():
+                val = int(raw_w)
+                weight_pct = val * 10 if val <= 10 else val
+            elif raw_w in WEIGHT_CHENG:
+                weight_pct = WEIGHT_CHENG[raw_w]
+    inv["weight_pct"] = weight_pct
     return inv
 
 
 def food_count(inv):
-    return sum(inv.get(k, 0) for k in ("jitui", "hu bing", "bone"))
+    return sum(inv.get(k, 0) for k in EDIBLE_FOODS)
 
 
 def route(a, b):
@@ -230,7 +253,7 @@ def reached_limit(text):
 class ContinuousTrainer:
     def __init__(self, bot, directory, max_minutes=720, dodge_target=50,
                  literate_target=101, stop_age=16, character=None,
-                 initial_mode="auto", buy_count=10, sleep=time.sleep,
+                 initial_mode="auto", buy_count=15, sleep=time.sleep,
                  clock=time.time, max_stall=8):
         self.bot = bot
         self.dir = directory
@@ -519,11 +542,59 @@ class ContinuousTrainer:
         raise Halt("inventory_unavailable")
 
     # ---------- 补给 ----------
-    def buy_food(self, need_container=False):
+    def drop_empty_bones(self, inv=None):
+        """清理吃剩的空骨头(Bone)，避免占用物品栏和负重。"""
+        if inv is None:
+            inv = self.inv()
+        bones = inv.get("bone", 0)
+        if bones <= 0:
+            return inv
+        dropped = 0
+        for _ in range(min(bones, 50)):
+            out = self.send("drop bone", 3)
+            if "没有" in out or "身上没有" in out:
+                break
+            dropped += 1
         inv = self.inv()
-        if not need_container and inv["money"] < 30:
-            raise Halt("no_money", "随身钱不足，无法购买烤鸡腿")
-        return_to = self.location if self.location == "bed" else "square"
+        self.log("清理空骨头 dropped=%d 剩余bone=%d" % (dropped, inv.get("bone", 0)))
+        return inv
+
+    def ensure_money(self, min_copper, withdraw_silver=10):
+        """随身现款不足时前往扬州钱庄取少量白银。"""
+        inv = self.inv()
+        if inv["money"] >= min_copper:
+            return inv
+        self.log("随身现金不足(%d铜 < %d铜)，前往扬州钱庄取款" % (inv["money"], min_copper))
+        self.go("bank")
+        needed_silver = max(withdraw_silver, (min_copper - inv["money"] + 99) // 100)
+        needed_silver = min(needed_silver, 30)
+        candidates = []
+        for amt in (needed_silver, 5, 2, 1):
+            if amt <= needed_silver and amt not in candidates:
+                candidates.append(amt)
+        for amt in candidates:
+            out = self.send("qu %d silver" % amt, 4)
+            inv = self.inv()
+            if inv["money"] >= min_copper:
+                self.log("钱庄取款成功 现金=%d铜" % inv["money"])
+                return inv
+            if not any(s in out for s in ("没有这么多", "不够", "不足")):
+                break
+        raise Halt("no_money", "随身与钱庄现金不足，需要%d铜" % min_copper)
+
+    def buy_food(self, need_container=False):
+        inv = self.drop_empty_bones(self.inv())
+        min_needed = 30 + (20 if need_container else 0)
+        desired_money = 30 * self.buy_count + (20 if need_container else 0)
+        if inv["money"] < desired_money:
+            try:
+                inv = self.ensure_money(desired_money)
+            except Halt as e:
+                if e.reason != "no_money":
+                    raise
+                inv = self.inv()
+                if inv["money"] < min_needed:
+                    inv = self.ensure_money(min_needed, withdraw_silver=2)
         self.trips += 1
         self.log("前往醉仙楼购买食物，现金=%d铜" % inv["money"])
         self.go("restaurant")
@@ -534,21 +605,33 @@ class ContinuousTrainer:
             if "买下" not in out:
                 raise Halt("purchase_failed", "buy jiudai")
         inv = self.inv()
-        count = min(self.buy_count, inv["money"] // 30)
+        max_buy = self.buy_count
+        weight = inv.get("weight_pct")
+        if weight is not None:
+            if weight >= 80:
+                max_buy = min(max_buy, 3)
+            elif weight >= 65:
+                max_buy = min(max_buy, 6)
+        count = min(max_buy, inv["money"] // 30)
         if count <= 0:
             raise Halt("no_money")
         bought = 0
         for _ in range(count):
+            before_food = food_count(inv)
             out = self.send("buy jitui", 4)
             if "买下" in out and "鸡腿" in out:
                 bought += 1
                 self.purchases += 1
+                inv["jitui"] += 1
                 continue
+            if any(s in out for s in ("拿不动", "太重", "拿不下", "超重", "负重")):
+                self.log("接近负重上限，停止继续购买：%s" % self.short(out))
+                break
             # 回复可能延迟，用背包确认，避免重复扣钱。
             self.wait(2)
             after = self.inv()
-            if food_count(after) > food_count(inv):
-                diff = food_count(after) - food_count(inv)
+            if food_count(after) > before_food:
+                diff = food_count(after) - before_food
                 bought += diff
                 self.purchases += diff
                 inv = after
@@ -566,8 +649,13 @@ class ContinuousTrainer:
 
     @staticmethod
     def short(text):
-        return " ".join(l for l in clean(text).splitlines()
-                        if l.startswith(("你", "什么", "这里", "系统")))[:160]
+        cleaned = [l.strip() for l in clean(text).splitlines() if l.strip()]
+        picked = [l for l in cleaned
+                  if l.startswith(("你", "什么", "这里", "系统", "啃", "店小二", "钱眼开"))]
+        if picked:
+            return " ".join(picked)[:160]
+        fallback = [l for l in cleaned if not l.startswith((">", "┌", "├", "│", "└", "╭", "╰", "─"))]
+        return " ".join(fallback)[:160]
 
     def refill_water(self):
         inv = self.inv()
@@ -618,18 +706,22 @@ class ContinuousTrainer:
         fmax, wmax = hp["食物上限"], hp["饮水上限"]
 
         if hp["食物"] < fmax * 0.55 or force:
-            inv = self.inv()
+            inv = self.drop_empty_bones(self.inv())
+            bought_this_round = False
             for _ in range(40):
                 if hp["食物"] >= fmax * 0.90:
                     break
-                food = next((k for k in ("jitui", "hu bing", "bone") if inv[k] > 0), None)
+                food = next((k for k in EDIBLE_FOODS if inv.get(k, 0) > 0), None)
                 if food is None:
+                    if bought_this_round:
+                        break
                     inv = self.buy_food()
+                    bought_this_round = True
                     hp = self.get_hp()
                     continue
                 out = self.send("eat " + food, 4)
-                if "吃得干干净净" in out or "没有" in out:
-                    inv = self.inv()
+                if any(s in out for s in ("吃得干干净净", "没有", "没什么好吃")):
+                    inv = self.drop_empty_bones(self.inv())
                 new = self.get_hp()
                 if new["食物"] <= hp["食物"]:
                     if any(s in out for s in ("太饱", "吃不下", "吃饱")):
@@ -637,17 +729,26 @@ class ContinuousTrainer:
                         break
                     self.log("进食未增加：%s" % self.short(out))
                     self.wait(3)
-                    inv = self.inv()
-                    retry = "eat " + next((k for k in ("jitui", "hu bing", "bone") if inv[k]), "")
-                    if retry != "eat ":
-                        self.send(retry, 4)
+                    inv = self.drop_empty_bones(self.inv())
+                    retry_food = next((k for k in EDIBLE_FOODS if inv.get(k, 0) > 0), None)
+                    if retry_food is None:
+                        if not bought_this_round:
+                            inv = self.buy_food()
+                            bought_this_round = True
+                            hp = self.get_hp()
+                            continue
+                        hp = new
+                        break
+                    self.send("eat " + retry_food, 4)
                     new = self.get_hp()
                     if new["食物"] <= hp["食物"]:
                         if new["食物"] < fmax * 0.25:
-                            raise Halt("food_low")
+                            raise Halt("food_low", str(new["食物"]))
                         hp = new
                         break
                 hp = new
+            if inv is not None and inv.get("bone", 0) > 0:
+                self.drop_empty_bones(inv)
 
         if hp["饮水"] < wmax * 0.55 or force:
             refilled = False
@@ -823,9 +924,8 @@ class ContinuousTrainer:
     def sleep_at_inn(self):
         inn = self.location in ("bed",)
         if not inn:
-            inv = self.inv()
-            if inv["money"] < 200 and self.location not in ("inn2",):
-                raise Halt("no_money", "客店住宿需要二两白银")
+            if self.location not in ("inn2",):
+                self.ensure_money(200)
             self.go("bed")
         for attempt in range(3):
             out = self.send("sleep", 5)
@@ -876,8 +976,8 @@ class ContinuousTrainer:
         # 读书时留在客店里间，可连续睡觉和阅读，减少重复住宿费用。
         desired = "bed" if self.mode == "read" else "square"
         if desired == "bed" and self.location != "bed":
-            if self.location != "inn2" and self.inv()["money"] < 200:
-                raise Halt("no_money", "客店住宿需要二两白银")
+            if self.location != "inn2":
+                self.ensure_money(200)
             self.go("bed")
         if desired == "square" and self.location != "square":
             self.go("square")
@@ -1159,7 +1259,7 @@ def main(argv=None):
                     help="达到此年龄安全停止；0 表示不按年龄停止")
     ap.add_argument("--character", default=None, help="启动前核对角色英文 ID，并要求保持护道")
     ap.add_argument("--initial-mode", choices=("auto", "read"), default="auto")
-    ap.add_argument("--buy-count", type=int, default=10)
+    ap.add_argument("--buy-count", type=int, default=15)
     args = ap.parse_args(argv)
     directory = require_dir()
     os.environ["OPENXKX_DIR"] = directory

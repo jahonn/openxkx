@@ -18,6 +18,7 @@ ROOMS = {
     "tea": "春来茶馆 -\n你一走进来，就闻到一股茶香。",
     "station": "中原马车行 -\n这里是扬州当地的一家马车行。",
     "northgate": "城墙脚下-----北门-----城北军营\n北门 -",
+    "bank": "扬州钱庄---北大街\n扬州钱庄 -\n钱庄老板「铁公鸡」钱眼开(Qian yankai)",
 }
 
 
@@ -39,8 +40,12 @@ class FakeBot:
         self.food = 300
         self.water = 300
         self.jitui = 2
+        self.bones = 0
+        self.weight_text = ""
         self.containers = {"jiudai": "water", "pot": "water"}
         self.money = 2000
+        self.bank_money = 0
+        self.overweight_at = None
         self.dodge = 28.0
         self.literate = 9.0
         self.age = "十五"
@@ -90,15 +95,34 @@ class FakeBot:
             items = []
             if self.jitui:
                 items.append("烤鸡腿(Jitui)×%d" % self.jitui)
+            if self.bones:
+                items.append("烤鸡腿(Bone)×%d" % self.bones)
             for k, name in (("jiudai", "牛皮酒袋(Jiudai)"), ("pot", "水壶(Pot)")):
                 if self.containers.get(k):
                     items.append(name)
             items.append("说文解字(Shu)")
-            return "你共携带十件器物。\n│白银×%d 铜板×%d │\n│%s │" % (
-                self.money // 100, self.money % 100, " ".join(items))
+            w = ("，负重约四十斤，" + self.weight_text) if self.weight_text else ""
+            return "你共携带十件器物%s。\n│白银×%d 铜板×%d │\n│%s │" % (
+                w, self.money // 100, self.money % 100, " ".join(items))
+        if c == "drop bone":
+            if self.bones <= 0:
+                return "你身上没有这样东西。"
+            self.bones -= 1
+            return "你丢下一根啃得精光的鸡腿骨头。"
+        if c.startswith("qu ") and c.endswith(" silver"):
+            if self.loc != "bank":
+                return "这里没有钱庄。"
+            amt = int(c.split()[1]) * 100
+            if self.bank_money < amt:
+                return "钱眼开说道：你在敝商号没有这么多存款。"
+            self.bank_money -= amt
+            self.money += amt
+            return "你从钱庄取出了一些白银。"
         if c == "buy jitui":
             if self.loc != "restaurant" or self.no_shop:
                 return "卖完了。"
+            if self.overweight_at is not None and self.jitui >= self.overweight_at:
+                return "你已经拿不动这么多东西了。"
             self.jitui += 1
             self.money -= 30
             return "你从店小二那里买下了一根烤鸡腿。"
@@ -323,6 +347,64 @@ class ContinuousTest(unittest.TestCase):
         self.bot.reconnect = reconnect
         self.assertEqual(t.run()["reason"], "disconnected")
         self.assertEqual(len(calls), 1)
+
+
+    def test_empty_bones_ignored_dropped_and_triggers_buy(self):
+        self.bot.food = 169
+        self.bot.jitui = 0
+        self.bot.bones = 13
+        hp = self.trainer().maintain()
+        self.assertGreaterEqual(hp["食物"], 288)
+        self.assertEqual(self.bot.bones, 0)
+        self.assertIn("drop bone", self.bot.cmds)
+        self.assertIn("buy jitui", self.bot.cmds)
+        self.assertNotIn("eat bone", self.bot.cmds)
+        self.assertEqual(self.bot.loc, "square")
+
+    def test_food_count_excludes_empty_bones(self):
+        inv = ct.inventory(
+            "│你共携带二十九件器物，负重约四十斤，接近二成。│\n"
+            "│白银×17 铜板×24 │\n"
+            "│烤鸡腿(Bone)×13 牛皮酒袋(Jiudai) 水壶(Pot) │"
+        )
+        self.assertEqual(inv["bone"], 13)
+        self.assertEqual(inv["jitui"], 0)
+        self.assertEqual(ct.food_count(inv), 0)
+        self.assertEqual(inv["weight_pct"], 20)
+
+    def test_withdraw_from_bank_when_cash_low(self):
+        self.bot.food = 100
+        self.bot.jitui = 0
+        self.bot.money = 10
+        self.bot.bank_money = 3000
+        hp = self.trainer().maintain()
+        self.assertGreaterEqual(hp["食物"], 288)
+        self.assertTrue(any(c.startswith("qu ") and c.endswith(" silver") for c in self.bot.cmds))
+        self.assertIn("buy jitui", self.bot.cmds)
+        self.assertEqual(self.bot.loc, "square")
+
+    def test_buy_food_respects_weight_and_overweight_reply(self):
+        self.bot.food = 100
+        self.bot.jitui = 0
+        self.bot.weight_text = "已达七成"
+        self.bot.overweight_at = 3
+        hp = self.trainer(buy_count=15).maintain()
+        self.assertGreaterEqual(hp["食物"], 288)
+        self.assertEqual(self.bot.cmds.count("buy jitui"), 4)
+        self.assertEqual(self.bot.loc, "square")
+
+    def test_short_preserves_bone_message(self):
+        msg = ct.ContinuousTrainer.short("啃得精光的鸡腿骨头已经没什么好吃的了。")
+        self.assertIn("啃得精光的鸡腿骨头", msg)
+
+    def test_sleep_withdraws_from_bank_when_cash_low(self):
+        self.bot.money = 50
+        self.bot.bank_money = 2000
+        t = self.trainer()
+        t.location = "square"
+        t.sleep_at_inn()
+        self.assertTrue(any(c.startswith("qu ") for c in self.bot.cmds))
+        self.assertEqual(self.bot.loc, "bed")
 
 
 if __name__ == "__main__":
