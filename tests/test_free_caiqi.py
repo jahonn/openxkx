@@ -95,6 +95,17 @@ class FreeCaiqiTest(unittest.TestCase):
         self.assertEqual(r["after"]["taoism"], 84.20)
         self.assertFalse(any(c.startswith(("ask", "xue", "kill", "say")) for c in b.cmds))
 
+    def test_shangwu_is_not_open_period(self):
+        # 2026-12-31 16:45 实测：晌午早于正午，天柱峰下采气返回「仅子午两个时辰能够进行采气！」
+        self.assertFalse(f.is_open("晌午"))
+        self.assertTrue(f.is_open("正午"))
+        self.assertTrue(f.is_open("午夜"))
+        b = FakeBot(period="晌午")
+        r = self.job(b).run()
+        self.assertEqual(r["reason"], "outside_time")
+        self.assertEqual(b.node, f.HOME)
+        self.assertNotIn("caiqi", b.cmds)
+
     def test_outside_time_does_not_leave(self):
         b = FakeBot(period="下午")
         r = self.job(b).run()

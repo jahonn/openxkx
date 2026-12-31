@@ -148,7 +148,7 @@ def game_period(text):
 
 
 def is_open(period):
-    return bool(period and any(k in period for k in ("正午", "晌午", "午夜", "子时", "午时")))
+    return bool(period and any(k in period for k in ("正午", "午夜", "子时", "午时")))
 
 
 def snapshot(hp, skills):
