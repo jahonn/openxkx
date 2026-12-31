@@ -206,11 +206,13 @@ class FreeCaiqi:
         dirs = {c for c, _ in OUT + BACK}
         if cmd not in allowed and cmd not in dirs:
             raise Stop("拒绝发送未授权指令：" + cmd)
-        for attempt in range(4):
+        max_attempts = 20 if (self.returning and cmd in dirs) else 4
+        busy_sleep = 3 if (self.returning and cmd in dirs) else 2
+        for attempt in range(max_attempts):
             out = self.bot.send(cmd, wait=5.0, quiet=0.6) or ""
             t = self.inspect(out)
             if any(BUSY.search(l) for l in t.splitlines()) and cmd != "caiqi":
-                self.sleep(2)
+                self.sleep(busy_sleep)
                 continue
             return t
         raise Stop("角色持续忙碌：" + cmd)
@@ -270,21 +272,48 @@ class FreeCaiqi:
             raise Stop("检测到潜能下降：%s -> %s" % (self.initial_pot, st["pot"]))
         return st
 
-    def gather(self):
+    @staticmethod
+    def _gained(before, after):
+        if not before or not after:
+            return True
+        for k in ("taoism", "max_neili", "max_jingli"):
+            b, a = before.get(k), after.get(k)
+            if b is not None and a is not None and a > b:
+                return True
+        return False
+
+    def gather(self, before=None):
+        self._last_gather_state = None
         out = self.send("caiqi")
         buf = out
         if any(REFUSED.search(l) for l in out.splitlines()):
             self.log("采气被拒绝：" + " | ".join(l for l in out.splitlines() if REFUSED.search(l)))
             return False
         end = self.clock() + 150
+        seen_unconfirmed_done = False
         while self.clock() < end:
             if any(DONE.search(l) for l in buf.splitlines()):
-                self.log("采气完成：" + " | ".join(l for l in buf.splitlines() if DONE.search(l)))
-                return True
+                done_msg = " | ".join(l for l in buf.splitlines() if DONE.search(l))
+                if before is not None:
+                    st = self.state()
+                    if self._gained(before, st):
+                        self._last_gather_state = st
+                        self.log("采气完成：" + done_msg)
+                        return True
+                    self.log("检测到同房间采气完成提示但自身属性未变化，继续等待自身采气完成")
+                    seen_unconfirmed_done = True
+                    buf = ""
+                    end = min(end, self.clock() + 45)
+                else:
+                    self.log("采气完成：" + done_msg)
+                    return True
             chunk = self.bot.wait_output(5.0, quiet=2.0) or ""
             t = self.inspect(chunk)
             buf += "\n" + t
             # 采气期间收到停止请求也先等当前动作结束，再返回安全房间。
+        if seen_unconfirmed_done:
+            self.log("等待自身采气变化超时，按已完成处理")
+            return True
         self.log("等待采气完成超时")
         return False
 
@@ -326,8 +355,8 @@ class FreeCaiqi:
                 result["reason"] = "outside_time"
                 self.log("到达时已过子午时辰")
             else:
-                result["ok"] = self.gather()
-            after = self.state()
+                result["ok"] = self.gather(before=before)
+            after = getattr(self, "_last_gather_state", None) or self.state()
             result["after"] = after
             self.log("变化：" + json.dumps({
                 k: [before[k], after[k]] for k in ("exp", "pot", "taoism", "max_neili", "max_jingli")

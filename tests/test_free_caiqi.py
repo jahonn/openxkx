@@ -209,5 +209,59 @@ class FreeCaiqiTest(unittest.TestCase):
             j.state()
 
 
+
+    def test_other_player_done_line_waits_for_own_gain(self):
+        # 2026-12-31 17:38 实测：同房间其他武当玩家先完成采气也会输出第三人称完成提示。
+        b = FakeBot()
+        orig_send = b.send
+
+        def send(cmd, **kw):
+            out = orig_send(cmd, **kw)
+            if cmd == "caiqi":
+                # 先收到同房间他人完成提示，再收到自己的完成提示
+                b.pending = [
+                    "道长大脑一片空明，感觉一股热气在任督二脉盘旋，发现自己对道家炼气要诀又有了进一步的理解！",
+                    "道长大脑一片空明，感觉一股热气在任督二脉盘旋，发现自己对道家炼气要诀又有了进一步的理解！",
+                ]
+                b.done = False
+            return out
+
+        def wait_output(*args, **kw):
+            self.t += 5
+            if not b.pending:
+                return ""
+            msg = b.pending.pop(0)
+            if not b.pending:
+                b.done = True
+            return msg
+
+        b.send = send
+        b.wait_output = wait_output
+        r = self.job(b).run()
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["home"])
+        self.assertEqual(r["after"]["taoism"], 84.20)
+        self.assertEqual(b.node, f.HOME)
+
+    def test_returning_retries_busy_more_than_four_times(self):
+        b = FakeBot()
+        orig_send = b.send
+        busy_left = [6]
+
+        def send(cmd, **kw):
+            if cmd == "nd" and b.node == f.NAMES_PEAK and busy_left[0] > 0:
+                busy_left[0] -= 1
+                b.cmds.append(cmd)
+                return "你的动作还没有完成，不能移动。"
+            return orig_send(cmd, **kw)
+
+        b.send = send
+        r = self.job(b).run()
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["home"])
+        self.assertEqual(busy_left[0], 0)
+        self.assertEqual(b.node, f.HOME)
+
+
 if __name__ == "__main__":
     unittest.main()
