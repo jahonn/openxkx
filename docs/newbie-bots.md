@@ -40,6 +40,22 @@ python3 common/free_train.py --mode climb --target 50 --max-minutes 60
 python3 common/free_train.py --mode read --target 101 --read-count 8 --max-minutes 60
 ```
 
+## 扬州持续免费练功 `common/continuous_train.py`
+
+从扬州中央广场开始，先爬大榕树练基本轻功到 50，达到目标或游戏提示免费上限后，转入扬州客店里间读《说文解字》，默认到 101。复用 `common/free_train.py` 的解析函数。食物或饮水低于 55% 时连续补给到 90%；食物耗尽去醉仙楼买烤鸡腿，清水耗尽去春来茶馆 `fillall`。补给失败、位置不明、连接多次失败、连续无进展或游戏要求验证时安全停止。每 3 分钟检查年龄，默认满 16 岁停止，交给药浴任务。
+
+必须通过 `OPENXKX_DIR` 指定独立角色目录。使用文件锁避免同一目录运行多个进程。
+
+```bash
+export OPENXKX_DIR=/path/to/account
+python3 -m common.continuous_train run --max-minutes 2 --character yourid
+python3 -m common.continuous_train start --max-minutes 720 --stop-age 16 --character yourid
+python3 -m common.continuous_train status
+python3 -m common.continuous_train stop
+```
+
+日志为数据目录中的 `continuous_train.log`，状态为 `continuous_train.state`。`stop` 会等待进程退出，确认退出后再由其他任务操作该角色。前台 `run` 启动前若存在停止文件，需要先确认没有进程运行并删除停止文件；后台 `start` 在确认没有进程后会清除旧停止文件。
+
 ## 测试
 
 仓库测试用 unittest 运行：

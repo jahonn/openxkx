@@ -10,3 +10,6 @@ __pycache__/
 .env
 fullme_train.state*
 captcha_debug/
+
+continuous_train.state
+continuous_train.state.tmp

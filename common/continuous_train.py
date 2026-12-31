@@ -1,0 +1,995 @@
+#!/usr/bin/env python3
+"""扬州零潜能持续练功：先爬大榕树练基本轻功，再读《说文解字》。
+
+必须设置 OPENXKX_DIR，每个角色使用独立目录。普通食物和清水补给，
+不发言、不战斗、不消耗潜能，也不自动处理验证码（遇到时安全停止）。
+"""
+import argparse
+import collections
+import fcntl
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+import traceback
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from common import free_train as ft
+from quests.yaoyu import parse_age
+
+STOP = "continuous_train.stop"
+PID = "continuous_train.pid"
+LOCK = "continuous_train.lock"
+LOG = "continuous_train.log"
+STATE = "continuous_train.state"
+
+# 扬州实测路线。每个节点用房间名或地图标记识别，避免同名街道走错。
+MARKERS = {
+    "square": ("扬州城的中心", "大榕树(Rong shu)"),
+    "north1": ("扬州钱庄----北大街----客店",),
+    "north2": ("武庙----北大街----醉仙楼",),
+    "restaurant": ("北大街----醉仙楼",),
+    "inn": ("北大街-----客店",),
+    "inn2": ("客店二楼",),
+    "bed": ("客店里间",),
+    "south1": ("赌场----南大街----当铺",),
+    "south2": ("春来茶馆----南大街----丽春院",),
+    "tea": ("春来茶馆",),
+    "station": ("扬州当地的一家马车行",),
+    "northgate": ("城墙脚下-----北门-----城北军营",),
+}
+ROOM_NAMES = {
+    "square": "中央广场", "north1": "北大街", "north2": "北大街",
+    "restaurant": "醉仙楼", "inn": "客店", "inn2": "客店二楼",
+    "bed": "客店里间", "south1": "南大街", "south2": "南大街",
+    "tea": "春来茶馆", "station": "中原马车行", "northgate": "北门",
+}
+EDGES = {}
+
+
+def link(a, forward, b, backward):
+    EDGES.setdefault(a, []).append((forward, b))
+    EDGES.setdefault(b, []).append((backward, a))
+
+
+link("square", "n", "north1", "s")
+link("north1", "n", "north2", "s")
+link("north2", "e", "restaurant", "w")
+link("north2", "n", "northgate", "s")
+link("north1", "e", "inn", "w")
+link("inn", "up", "inn2", "down")
+link("inn2", "enter", "bed", "out")
+link("square", "s", "south1", "n")
+link("south1", "s", "south2", "n")
+link("south2", "w", "tea", "e")
+link("tea", "w", "station", "e")
+
+SANQIN_ROUTE = [
+    ("e", "东市"), ("n", "东市"), ("n", "春明门大街"),
+    ("w", "春明门大街"), ("w", "朱雀大街"), ("w", "金光门大街"),
+    ("w", "金光门大街"), ("w", "金光门大街"), ("n", "关中马车行"),
+]
+
+ALLOWED = re.compile(
+    r"^(?:n|s|e|w|up|down|enter|out|look|hp|skills|i|score|mudage|save|"
+    r"look (?:jiudai|pot)|climb tree|du shu for [1-9][0-9]?|sleep|"
+    r"eat (?:jitui|hu bing|bone)|drink(?: (?:jiudai|pot))?|fillall|"
+    r"buy (?:jitui|jiudai)|gu yangzhou|qu yangzhou|xia)$"
+)
+
+
+class Halt(Exception):
+    def __init__(self, reason, detail=""):
+        super().__init__(reason + (": " + detail if detail else ""))
+        self.reason = reason
+        self.detail = detail
+
+
+def clean(text):
+    """忽略公共频道和私聊，防止其他玩家的文字影响判断。"""
+    out = []
+    for line in ft.strip_ansi(text).splitlines():
+        s = line.strip()
+        if s.startswith(">>>") or s.startswith("====="):
+            continue
+        t = s[1:].strip() if s.startswith(">") else s
+        if re.match(r"【[^】]+】", t) or "告诉你：" in t or "频道】" in t:
+            continue
+        if t:
+            out.append(t)
+    return "\n".join(out)
+
+
+def identify(text):
+    t = clean(text)
+    # 先按房间标题判断；小地图也可能显示相邻房间名称。
+    rooms = []
+    for line in t.splitlines():
+        m = re.match(r"^([\u4e00-\u9fff]{1,12})\s+-\s*$", line)
+        if m:
+            rooms.append(m.group(1))
+    room = rooms[-1] if rooms else None
+    # 扬州中央广场的回复有时省略房间标题。
+    if room == "中央广场" or (room is None and "这里是扬州城的中心" in t):
+        if "大榕树" in t or "扬州城的中心" in t or room == "中央广场":
+            return "square"
+    candidates = [k for k, name in ROOM_NAMES.items() if name == room]
+    if len(candidates) == 1:
+        k = candidates[0]
+        if k == "station" and "扬州当地" not in t:
+            return None
+        if k == "tea" and not ("阿庆" in t or "茶香" in t or "不要钱的茶水" in t):
+            return None
+        if k in ("inn", "inn2", "bed"):
+            markers = {
+                "inn": ("北大街-----客店",),
+                "inn2": ("客店二楼的走廊",),
+                "bed": ("十几张小木床",),
+            }
+            if not any(m in t for m in markers[k]):
+                return None
+        return k
+    for k in candidates:
+        if any(m in t for m in MARKERS[k]):
+            return k
+    return None
+
+
+def room_title(text):
+    names = re.findall(r"^([\u4e00-\u9fff]{1,12})\s+-\s*$", clean(text), re.M)
+    return names[-1] if names else None
+
+
+def inventory(text):
+    """只读取背包表格，返回各物品数量。"""
+    t = clean(text)
+    if "你共携带" not in t:
+        raise Halt("inventory_unavailable")
+    body = "\n".join(l for l in t.splitlines() if l.startswith("│"))
+    inv = {}
+    patterns = {
+        "jitui": r"烤鸡腿\(Jitui\)",
+        "hu bing": r"胡饼\(Hu bing\)",
+        "bone": r"[\u4e00-\u9fff]+\(Bone\)",
+        "jiudai": r"牛皮酒袋\(Jiudai\)",
+        "pot": r"水壶\(Pot\)",
+        "shu": r"说文解字\(Shu\)",
+        "gold": r"黄金",
+        "silver": r"白银",
+        "coin": r"铜板",
+    }
+    for k, p in patterns.items():
+        ms = list(re.finditer(p + r"(?:×(\d+))?", body, re.I))
+        inv[k] = sum(int(m.group(1)) if m.group(1) else 1 for m in ms)
+    inv["money"] = inv["gold"] * 10000 + inv["silver"] * 100 + inv["coin"]
+    return inv
+
+
+def food_count(inv):
+    return sum(inv.get(k, 0) for k in ("jitui", "hu bing", "bone"))
+
+
+def route(a, b):
+    if a == b:
+        return []
+    q = collections.deque([(a, [])])
+    seen = {a}
+    while q:
+        cur, path = q.popleft()
+        for d, nxt in EDGES.get(cur, []):
+            # 普通补给路线不需要经过北门。
+            if nxt == "northgate" and b != "northgate":
+                continue
+            if nxt not in seen:
+                p = path + [(d, nxt)]
+                if nxt == b:
+                    return p
+                seen.add(nxt)
+                q.append((nxt, p))
+    raise Halt("no_route", "%s -> %s" % (a, b))
+
+
+def reached_limit(text):
+    t = clean(text)
+    return bool(re.search(
+        r"你(?:已经|已)?(?:无法|不能)再?(?:从这里|通过.*|靠.*)?(?:提高|提升|学到|领悟|进步)|"
+        r"你(?:的)?「?(?:基本轻功|读书写字)」?已经(?:达到|到达)(?:了)?(?:上限|极限)|"
+        r"这本书(?:已经|对你已经)没有(?:什么)?(?:可学|作用|用处)|"
+        r"你已经把这本书.*(?:读完|学会)|"
+        r"你已经无法再从.*(?:学到|领悟)",
+        t))
+
+
+class ContinuousTrainer:
+    def __init__(self, bot, directory, max_minutes=720, dodge_target=50,
+                 literate_target=101, stop_age=16, character=None,
+                 initial_mode="auto", buy_count=10, sleep=time.sleep,
+                 clock=time.time, max_stall=8):
+        self.bot = bot
+        self.dir = directory
+        self.max_minutes = float(max_minutes)
+        self.dodge_target = float(dodge_target)
+        self.literate_target = float(literate_target)
+        self.stop_age = stop_age
+        self.character = character.lower() if character else None
+        self.mode = "read" if initial_mode == "read" else "climb"
+        self.buy_count = buy_count
+        self.raw_sleep = sleep
+        self.clock = clock
+        self.max_stall = max_stall
+        self.stopping = False
+        self.stop_reason = None
+        self.start_time = clock()
+        self.level = {"climb": None, "read": None}
+        self.iterations = 0
+        self.purchases = 0
+        self.trips = 0
+        self.last_age_check = None
+        self.age = None
+        self.baseline_potential = None
+        self.hp_last = {}
+        self.location = None
+        self.recoveries = 0
+        self.sleeping = False
+
+    # ---------- 基础控制 ----------
+    def log(self, msg):
+        line = "[%s] [%s] %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), self.mode, msg)
+        with open(os.path.join(self.dir, LOG), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    def request_stop(self, *_):
+        self.stopping = True
+        if self.stop_reason is None:
+            self.stop_reason = "signal"
+
+    def check(self, interruptible=True):
+        if not interruptible:
+            return
+        if self.stopping:
+            raise Halt(self.stop_reason or "signal")
+        if os.path.exists(os.path.join(self.dir, STOP)) or os.path.exists(
+                os.path.join(self.dir, "free_train.stop")):
+            raise Halt("stop_file")
+        if self.clock() - self.start_time >= self.max_minutes * 60:
+            raise Halt("max_minutes")
+
+    def wait(self, seconds, interruptible=True):
+        end = self.clock() + seconds
+        while self.clock() < end:
+            self.check(interruptible)
+            self.raw_sleep(min(1.0, max(0.0, end - self.clock())))
+        self.check(interruptible)
+
+    def send(self, cmd, wait=4.0, interruptible=True):
+        if not ALLOWED.fullmatch(cmd):
+            raise Halt("forbidden_command", cmd)
+        self.check(interruptible)
+        out = self.bot.send(cmd, wait=wait) or ""
+        t = clean(out)
+        if "fullme.pkuxkx.net/robot.php" in ft.strip_ansi(out) or "我看你是机器人吧" in t:
+            raise Halt("verification_required", "游戏要求验证，等待人工处理")
+        if getattr(self.bot, "disconnected", False):
+            raise Halt("disconnected")
+        return t
+
+    def save_state(self, status, reason=None):
+        d = {
+            "status": status, "reason": reason, "pid": os.getpid(),
+            "mode": self.mode, "dodge": self.level["climb"],
+            "literate": self.level["read"], "age": self.age,
+            "location": self.location, "iterations": self.iterations,
+            "food": self.hp_last.get("食物"), "water": self.hp_last.get("饮水"),
+            "potential": self.hp_last.get("潜能"),
+            "purchases": self.purchases, "supply_trips": self.trips,
+            "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        p = os.path.join(self.dir, STATE)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
+
+    # ---------- 状态检查 ----------
+    def get_hp(self):
+        for attempt in range(3):
+            hp = ft.parse_hp(self.send("hp", 5))
+            if all(k in hp for k in ("食物", "饮水", "食物上限", "饮水上限", "潜能")):
+                self.hp_last = hp
+                pot = hp["潜能"]
+                if self.baseline_potential is None:
+                    self.baseline_potential = pot
+                elif pot < self.baseline_potential:
+                    raise Halt("potential_decreased", "%s -> %s" % (self.baseline_potential, pot))
+                else:
+                    self.baseline_potential = pot
+                if hp.get("气血", 1) <= 0 or any(k in hp.get("状态", "") for k in ("昏迷", "死亡", "战斗")):
+                    raise Halt("unsafe_status", hp.get("状态", ""))
+                return hp
+            self.wait(2)
+        raise Halt("hp_unavailable")
+
+    def skills(self):
+        for attempt in range(3):
+            out = self.send("skills", 6)
+            a = ft.parse_skill(out, "dodge")
+            b = ft.parse_skill(out, "literate")
+            if a is not None:
+                self.level["climb"] = a
+            if b is not None:
+                self.level["read"] = b
+            if a is not None and b is not None:
+                return self.level
+            self.wait(4)
+        raise Halt("skills_unavailable")
+
+    def check_age(self, force=False):
+        now = self.clock()
+        if not force and self.last_age_check is not None and now - self.last_age_check < 180:
+            return
+        for attempt in range(3):
+            out = self.send("score", 5)
+            age = parse_age(out)
+            if age is not None:
+                self.age = age
+                self.last_age_check = now
+                if self.character and self.character not in out.lower():
+                    raise Halt("wrong_character")
+                m = re.search(r"门派：\s*([^\s]+(?:\s+[^\s│]+)?)", out)
+                if self.character and (not m or "护道" not in m.group(1)):
+                    raise Halt("protection_missing")
+                if self.stop_age is not None and age >= self.stop_age:
+                    raise Halt("age_reached", "角色已满 %d 岁，停止练功以交给药浴任务" % age)
+                return
+            self.wait(3)
+        raise Halt("age_unavailable")
+
+    # ---------- 移动 ----------
+    def look_location(self, interruptible=True):
+        last = ""
+        for _ in range(2):
+            last = self.send("look", 4, interruptible=interruptible)
+            k = identify(last)
+            if k:
+                self.location = k
+                return k, last
+            if room_title(last):
+                return None, last
+        return None, last
+
+    def move(self, d, dest, interruptible=True):
+        origin = self.location
+        for attempt in range(3):
+            out = self.send(d, 4, interruptible=interruptible)
+            k = identify(out)
+            if k != dest:
+                k, looked = self.look_location(interruptible=interruptible)
+                if k != dest and k == origin and any(
+                        s in out + looked for s in ("你正忙着", "你说话太快", "系统喘气中")):
+                    self.wait(3, interruptible)
+                    continue
+            if k == dest:
+                self.location = dest
+                return
+            self.location = k
+            raise Halt("navigation_failed", "%s -%s-> %s，实际位置 %s" %
+                       (origin, d, dest, k or room_title(out) or "未知"))
+        raise Halt("navigation_failed", "多次无法移动到 " + dest)
+
+    def go(self, dest, interruptible=True):
+        actual, text = self.look_location(interruptible)
+        if actual is None:
+            if room_title(text) == "三秦客栈":
+                self.return_from_changan()
+                actual = self.location
+            else:
+                raise Halt("unknown_location", room_title(text) or "未知")
+        self.location = actual
+        for d, nxt in route(actual, dest):
+            self.move(d, nxt, interruptible=interruptible)
+
+    def return_from_changan(self):
+        self.log("检测到长安三秦客栈，沿已验证路线返回扬州")
+        for d, expected in SANQIN_ROUTE:
+            out = self.send(d, 4)
+            actual = room_title(out)
+            if actual != expected:
+                out = self.send("look", 4)
+                actual = room_title(out)
+            if actual != expected:
+                raise Halt("navigation_failed", "长安 %s 预期 %s，实际 %s" % (d, expected, actual))
+        self.send("gu yangzhou", 5)
+        self.send("qu yangzhou", 5)
+        for i in range(20):
+            self.wait(3)
+            out = self.send("look", 4)
+            if identify(out) == "station":
+                self.location = "station"
+                break
+            if i >= 8 or "到达了目的地" in out:
+                out = self.send("xia", 4)
+                if identify(out) == "station":
+                    self.location = "station"
+                    break
+                if self.look_location()[0] == "station":
+                    break
+        else:
+            raise Halt("navigation_failed", "马车未能到达扬州")
+        self.go("square")
+
+    def inv(self):
+        for _ in range(2):
+            out = self.send("i", 5)
+            try:
+                return inventory(out)
+            except Halt:
+                self.wait(2)
+        raise Halt("inventory_unavailable")
+
+    # ---------- 补给 ----------
+    def buy_food(self, need_container=False):
+        inv = self.inv()
+        if not need_container and inv["money"] < 30:
+            raise Halt("no_money", "随身钱不足，无法购买烤鸡腿")
+        return_to = self.location if self.location == "bed" else "square"
+        self.trips += 1
+        self.log("前往醉仙楼购买食物，现金=%d铜" % inv["money"])
+        self.go("restaurant")
+        if need_container:
+            if self.inv()["money"] < 20:
+                raise Halt("no_money", "无法购买水容器")
+            out = self.send("buy jiudai", 4)
+            if "买下" not in out:
+                raise Halt("purchase_failed", "buy jiudai")
+        inv = self.inv()
+        count = min(self.buy_count, inv["money"] // 30)
+        if count <= 0:
+            raise Halt("no_money")
+        bought = 0
+        for _ in range(count):
+            out = self.send("buy jitui", 4)
+            if "买下" in out and "鸡腿" in out:
+                bought += 1
+                self.purchases += 1
+                continue
+            # 回复可能延迟，用背包确认，避免重复扣钱。
+            self.wait(2)
+            after = self.inv()
+            if food_count(after) > food_count(inv):
+                diff = food_count(after) - food_count(inv)
+                bought += diff
+                self.purchases += diff
+                inv = after
+                continue
+            self.log("购买食物失败：%s" % self.short(out))
+            break
+        inv = self.inv()
+        self.log("购买完成 bought=%d 剩余食物=%d 现金=%d铜" %
+                 (bought, food_count(inv), inv["money"]))
+        if food_count(inv) == 0:
+            raise Halt("purchase_failed")
+        # 购买完成先回广场；若在读书，后续再进入客店。
+        self.go("square")
+        return inv
+
+    @staticmethod
+    def short(text):
+        return " ".join(l for l in clean(text).splitlines()
+                        if l.startswith(("你", "什么", "这里", "系统")))[:160]
+
+    def refill_water(self):
+        inv = self.inv()
+        if not inv["jiudai"] and not inv["pot"]:
+            self.buy_food(need_container=True)
+        self.trips += 1
+        self.log("前往春来茶馆补清水")
+        for attempt in range(3):
+            self.go("tea")
+            hp = self.get_hp()
+            if hp["饮水"] < hp["饮水上限"] * 0.9:
+                self.send("drink", 4)
+            out = self.send("fillall", 4)
+            if "装满了清水" in out or any(
+                    self.container_state(c) == "water"
+                    for c in ("jiudai", "pot")):
+                hp = self.get_hp()
+                for _ in range(4):
+                    if hp["饮水"] >= hp["饮水上限"] * 0.9:
+                        break
+                    self.send("drink", 4)
+                    new = self.get_hp()
+                    if new["饮水"] <= hp["饮水"]:
+                        hp = new
+                        break
+                    hp = new
+                self.log("清水补充完成 water=%s/%s" % (hp["饮水"], hp["饮水上限"]))
+                self.go("square")
+                return
+            self.log("补水未成功，第%d次：%s" % (attempt + 1, self.short(out)))
+            self.wait(3)
+        raise Halt("water_refill_failed")
+
+    def container_state(self, c):
+        inv = self.inv()
+        if not inv.get(c):
+            return "missing"
+        out = self.send("look " + c, 4)
+        if re.search(r"(清水|茶水|温泉水)", out) and "里面" in out:
+            return "water"
+        if re.search(r"(米酒|水酒)", out) and "里面" in out:
+            return "alcohol"
+        return "empty"
+
+    def maintain(self, force=False):
+        hp = self.get_hp()
+        inv = None
+        fmax, wmax = hp["食物上限"], hp["饮水上限"]
+
+        if hp["食物"] < fmax * 0.55 or force:
+            inv = self.inv()
+            for _ in range(40):
+                if hp["食物"] >= fmax * 0.90:
+                    break
+                food = next((k for k in ("jitui", "hu bing", "bone") if inv[k] > 0), None)
+                if food is None:
+                    inv = self.buy_food()
+                    hp = self.get_hp()
+                    continue
+                out = self.send("eat " + food, 4)
+                if "吃得干干净净" in out or "没有" in out:
+                    inv = self.inv()
+                new = self.get_hp()
+                if new["食物"] <= hp["食物"]:
+                    if any(s in out for s in ("太饱", "吃不下", "吃饱")):
+                        hp = new
+                        break
+                    self.log("进食未增加：%s" % self.short(out))
+                    self.wait(3)
+                    inv = self.inv()
+                    retry = "eat " + next((k for k in ("jitui", "hu bing", "bone") if inv[k]), "")
+                    if retry != "eat ":
+                        self.send(retry, 4)
+                    new = self.get_hp()
+                    if new["食物"] <= hp["食物"]:
+                        if new["食物"] < fmax * 0.25:
+                            raise Halt("food_low")
+                        hp = new
+                        break
+                hp = new
+
+        if hp["饮水"] < wmax * 0.55 or force:
+            refilled = False
+            for _ in range(30):
+                if hp["饮水"] >= wmax * 0.90:
+                    break
+                container = next((c for c in ("jiudai", "pot")
+                                  if self.container_state(c) == "water"), None)
+                if container is None:
+                    if refilled:
+                        break
+                    self.refill_water()
+                    refilled = True
+                    hp = self.get_hp()
+                    continue
+                out = self.send("drink " + container, 4)
+                hp = self.get_hp()
+                if any(s in out for s in ("喝饱", "喝太多")):
+                    break
+
+        # 随身食物用完后提前购买，避免等到饥饿。
+        if hp["食物"] < fmax * 0.55:
+            raise Halt("food_low", str(hp["食物"]))
+        if hp["饮水"] < wmax * 0.45:
+            raise Halt("water_low", str(hp["饮水"]))
+        return hp
+
+    # ---------- 休息 ----------
+    def sleep_at_inn(self):
+        inn = self.location in ("bed",)
+        if not inn:
+            inv = self.inv()
+            if inv["money"] < 200 and self.location not in ("inn2",):
+                raise Halt("no_money", "客店住宿需要二两白银")
+            self.go("bed")
+        for attempt in range(3):
+            out = self.send("sleep", 5)
+            st = ft.classify_sleep(out)
+            if "醒来" in out:
+                self.log("睡觉完成")
+                return
+            if st == "no_bed":
+                raise Halt("no_bed")
+            if st == "asleep" or "梦乡" in out or getattr(self.bot, "asleep", False):
+                self.sleeping = True
+                end = self.clock() + 150
+                while self.clock() < end:
+                    self.raw_sleep(2)
+                    pulled = clean(self.bot.pull() or "")
+                    if "醒来" in pulled:
+                        self.sleeping = False
+                        self.log("睡觉完成")
+                        return
+                raise Halt("sleep_timeout")
+            self.log("暂未睡着：%s" % self.short(out))
+            self.wait(10)
+        raise Halt("sleep_failed")
+
+    # ---------- 练功 ----------
+    def choose_mode(self):
+        if self.mode == "climb" and self.level["climb"] is not None \
+                and self.level["climb"] >= self.dodge_target:
+            self.switch_read("target_reached")
+        if self.mode == "read" and self.level["read"] is not None \
+                and self.level["read"] >= self.literate_target:
+            raise Halt("all_targets_reached")
+
+    def switch_read(self, why):
+        self.log("切换到免费阅读《说文解字》，原因=%s dodge=%s" % (why, self.level["climb"]))
+        self.mode = "read"
+        if not self.inv()["shu"]:
+            raise Halt("no_book")
+
+    def training_location(self):
+        # 读书时留在客店里间，可连续睡觉和阅读，减少重复住宿费用。
+        desired = "bed" if self.mode == "read" else "square"
+        if desired == "bed" and self.location != "bed":
+            if self.location != "inn2" and self.inv()["money"] < 200:
+                raise Halt("no_money", "客店住宿需要二两白银")
+            self.go("bed")
+        if desired == "square" and self.location != "square":
+            self.go("square")
+
+    def run(self):
+        self.start_time = self.clock()
+        reason = "unknown"
+        detail = ""
+        stall = 0
+        failed_replies = 0
+        last_maintenance = -1e9
+        last_log = self.clock()
+        progress_at = self.clock()
+        try:
+            self.log("start max_minutes=%g dodge_target=%g literate_target=%g stop_age=%s" %
+                     (self.max_minutes, self.dodge_target, self.literate_target, self.stop_age))
+            while True:
+                try:
+                    self.check()
+                    self.check_age(force=self.last_age_check is None)
+                    if self.level["climb"] is None:
+                        # 首次及重连后重新确认位置。
+                        actual, text = self.look_location()
+                        self.location = actual
+                        if actual is None:
+                            if room_title(text) == "三秦客栈":
+                                self.return_from_changan()
+                            else:
+                                raise Halt("unknown_location", room_title(text) or "未知")
+                        self.skills()
+                    self.choose_mode()
+
+                    if self.clock() - last_maintenance >= 45:
+                        self.maintain()
+                        last_maintenance = self.clock()
+                    self.training_location()
+
+                    before = self.level[self.mode]
+                    mode = self.mode
+                    if mode == "climb":
+                        out = self.send("climb tree", 4)
+                        status = ft.classify_climb(out)
+                    else:
+                        out = self.send("du shu for 8", 8)
+                        # 混合回复中已有阅读成功时计为成功，下一轮再睡。
+                        if "研读了" in out or "进步了" in out:
+                            status = "ok"
+                        else:
+                            status = ft.classify_read(out)
+                    self.iterations += 1
+
+                    if reached_limit(out):
+                        self.skills()
+                        if mode == "climb":
+                            self.switch_read("free_limit")
+                            stall = failed_replies = 0
+                            progress_at = self.clock()
+                            continue
+                        raise Halt("reading_limit", self.short(out))
+
+                    tired = status == "tired" or "过于疲倦" in out or "极度疲倦" in self.hp_last.get("状态", "")
+                    if mode == "read" and "过于疲倦" in out:
+                        # 部分研读后仍可再试；由游戏下一次回复决定是否需要睡觉。
+                        tired = status != "ok"
+
+                    if status in ("illiterate", "bad_format", "no_book"):
+                        raise Halt(status)
+                    if mode == "read" and status == "no_read_here":
+                        raise Halt("no_read_here", self.location or "")
+
+                    if tired:
+                        self.sleep_at_inn()
+                        progress_at = self.clock()
+                    elif status in ("other", "no_tree", "no_progress", "fullme"):
+                        failed_replies += 1
+                        self.log("未识别或不成功的练功回复(%d)：%s" % (failed_replies, self.short(out)))
+                        if failed_replies >= 4:
+                            self.skills()
+                            raise Halt("repeated_failure", self.short(out))
+                        self.wait(3 * failed_replies)
+                        actual, _ = self.look_location()
+                        self.location = actual
+                        if actual is None:
+                            raise Halt("unknown_location")
+                    elif status == "busy":
+                        self.wait(3)
+                    else:
+                        failed_replies = 0
+
+                    # 整级提升、若干次循环或接近目标时复查技能。
+                    near = before is not None and (
+                        (mode == "climb" and before >= self.dodge_target - 0.3) or
+                        (mode == "read" and before >= self.literate_target - 0.3))
+                    if (self.iterations % 3 == 0 or "进步了" in out or near or status != "ok"):
+                        self.skills()
+                        after = self.level[mode]
+                        if before is not None and after is not None and after > before:
+                            stall = 0
+                            progress_at = self.clock()
+                        elif mode == "read" and status == "ok":
+                            # 低级读书写字的面板增长较慢，成功阅读也算有进展。
+                            progress_at = self.clock()
+                        elif not tired:
+                            stall += 1
+                    elif status == "ok" and mode == "read":
+                        progress_at = self.clock()
+
+                    self.choose_mode()
+                    if self.mode != mode:
+                        stall = failed_replies = 0
+                        progress_at = self.clock()
+
+                    if stall >= self.max_stall or self.clock() - progress_at > 600:
+                        self.skills()
+                        raise Halt("no_progress", "连续练功没有可确认的进展 level=%s" % self.level[self.mode])
+
+                    self.wait(2 if status != "busy" else 3)
+                    if self.clock() - last_log >= 120 or self.iterations == 1:
+                        self.log("progress dodge=%s literate=%s food=%s water=%s potential=%s age=%s iterations=%d" %
+                                 (self.level["climb"], self.level["read"],
+                                  self.hp_last.get("食物"), self.hp_last.get("饮水"),
+                                  self.hp_last.get("潜能"), self.age, self.iterations))
+                        last_log = self.clock()
+                    self.save_state("running")
+                except Halt as e:
+                    if e.reason != "disconnected" or self.recoveries >= 2:
+                        raise
+                    self.check()
+                    self.recoveries += 1
+                    self.log("连接断开，尝试恢复第%d次" % self.recoveries)
+                    self.wait(10)
+                    ok = False
+                    try:
+                        ok = self.bot.reconnect()
+                    except Exception as ex:
+                        self.log("重连异常：%s" % type(ex).__name__)
+                    if not ok:
+                        raise Halt("disconnected", "重连失败")
+                    self.level["climb"] = None
+                    self.location = None
+                    self.last_age_check = None
+                    last_maintenance = -1e9
+        except Halt as e:
+            reason, detail = e.reason, e.detail
+        except KeyboardInterrupt:
+            reason = "keyboard"
+        except Exception as e:
+            reason, detail = "error", "%s: %s" % (type(e).__name__, e)
+            self.log(traceback.format_exc().replace("\n", " | "))
+        finally:
+            # 停止前确认醒来；不在断开状态下额外发送大量指令。
+            if self.sleeping:
+                end = self.clock() + 120
+                while self.clock() < end:
+                    try:
+                        if "醒来" in clean(self.bot.pull() or ""):
+                            self.sleeping = False
+                            break
+                    except Exception:
+                        break
+                    self.raw_sleep(2)
+            if reason not in ("disconnected", "verification_required", "wrong_character") \
+                    and not getattr(self.bot, "disconnected", False) and not self.sleeping:
+                try:
+                    hp = ft.parse_hp(clean(self.bot.send("hp", wait=4) or ""))
+                    if hp:
+                        self.hp_last.update(hp)
+                    out = clean(self.bot.send("skills", wait=5) or "")
+                    for mode, sk in (("climb", "dodge"), ("read", "literate")):
+                        v = ft.parse_skill(out, sk)
+                        if v is not None:
+                            self.level[mode] = v
+                    k = identify(clean(self.bot.send("look", wait=4) or ""))
+                    if k:
+                        self.location = k
+                    self.bot.send("save", wait=4)
+                except Exception as e:
+                    self.log("收尾检查失败：%s" % type(e).__name__)
+            self.log("stop reason=%s detail=%s dodge=%s literate=%s location=%s food=%s water=%s" %
+                     (reason, detail, self.level["climb"], self.level["read"], self.location,
+                      self.hp_last.get("食物"), self.hp_last.get("饮水")))
+            self.save_state("stopped", reason)
+        return {"reason": reason, "detail": detail, "mode": self.mode, "levels": self.level}
+
+
+# ---------- 独立进程管理 ----------
+def is_locked(directory):
+    p = os.path.join(directory, LOCK)
+    with open(p, "a+") as f:
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        return False
+
+
+def read_pid(directory):
+    try:
+        with open(os.path.join(directory, PID), encoding="utf-8") as f:
+            pid = int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            cmd = f.read().replace(b"\0", b" ").decode("utf8", "replace")
+        with open("/proc/%d/environ" % pid, "rb") as f:
+            env = f.read().split(b"\0")
+        expected = ("OPENXKX_DIR=" + directory).encode()
+        if "common.continuous_train" in cmd and expected in env:
+            return pid
+    except OSError:
+        pass
+    return None
+
+
+def require_dir():
+    d = os.environ.get("OPENXKX_DIR")
+    if not d:
+        raise SystemExit("必须设置 OPENXKX_DIR 为独立角色目录")
+    d = os.path.realpath(d)
+    if not os.path.isdir(d):
+        raise SystemExit("OPENXKX_DIR 不存在")
+    if d == os.path.realpath(REPO_ROOT):
+        raise SystemExit("拒绝使用默认账号目录，请为该角色设置独立 OPENXKX_DIR")
+    return d
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    ap = argparse.ArgumentParser(description="扬州零潜能持续练功")
+    ap.add_argument("action", choices=("run", "start", "stop", "status"))
+    ap.add_argument("--max-minutes", type=float, default=720)
+    ap.add_argument("--dodge-target", type=float, default=50)
+    ap.add_argument("--literate-target", type=float, default=101)
+    ap.add_argument("--stop-age", type=int, default=16,
+                    help="达到此年龄安全停止；0 表示不按年龄停止")
+    ap.add_argument("--character", default=None, help="启动前核对角色英文 ID，并要求保持护道")
+    ap.add_argument("--initial-mode", choices=("auto", "read"), default="auto")
+    ap.add_argument("--buy-count", type=int, default=10)
+    args = ap.parse_args(argv)
+    directory = require_dir()
+    os.environ["OPENXKX_DIR"] = directory
+    if args.max_minutes <= 0 or args.max_minutes > 1440:
+        ap.error("--max-minutes 必须大于 0 且不超过 1440")
+    if not 1 <= args.buy_count <= 30:
+        ap.error("--buy-count 必须为 1 到 30")
+
+    if args.action == "status":
+        print(json.dumps({"running": is_locked(directory), "pid": read_pid(directory),
+                          "log": os.path.join(directory, LOG)}, ensure_ascii=False))
+        try:
+            with open(os.path.join(directory, STATE), encoding="utf8") as f:
+                print(f.read())
+        except OSError:
+            pass
+        return 0
+
+    if args.action == "stop":
+        if not is_locked(directory):
+            print("持续练功进程未运行")
+            return 0
+        with open(os.path.join(directory, STOP), "w") as f:
+            f.write("stop\n")
+        pid = read_pid(directory)
+        if pid:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        end = time.time() + 180
+        while time.time() < end:
+            if not is_locked(directory):
+                print("持续练功已停止")
+                return 0
+            time.sleep(1)
+        print("已请求停止，但进程尚未退出，请查看日志", file=sys.stderr)
+        return 1
+
+    if args.action == "start":
+        if is_locked(directory):
+            print("已有持续练功进程，未重复启动", file=sys.stderr)
+            return 3
+        # 启动锁避免两个 start 同时清理停止文件。
+        with open(os.path.join(directory, "continuous_train.start.lock"), "a+") as sl:
+            try:
+                fcntl.flock(sl.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 3
+            if is_locked(directory):
+                return 3
+            clear_stops(directory)
+            child_args = list(argv)
+            child_args[0] = "run"
+            with open(os.path.join(directory, "continuous_train.out"), "a") as out:
+                p = subprocess.Popen([sys.executable, "-u", "-m", "common.continuous_train"] + child_args,
+                                     cwd=REPO_ROOT, env=dict(os.environ, OPENXKX_DIR=directory),
+                                     stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                     start_new_session=True, close_fds=True)
+            for _ in range(30):
+                if read_pid(directory) == p.pid and is_locked(directory):
+                    print(json.dumps({"pid": p.pid, "log": os.path.join(directory, LOG)},
+                                     ensure_ascii=False))
+                    return 0
+                if p.poll() is not None:
+                    print("后台进程启动失败，退出码 %s" % p.returncode, file=sys.stderr)
+                    return 1
+                time.sleep(0.1)
+            print("未能确认后台进程启动", file=sys.stderr)
+            return 1
+
+    with open(os.path.join(directory, LOCK), "a+") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("已有持续练功进程，未重复启动", file=sys.stderr)
+            return 3
+        with open(os.path.join(directory, PID), "w") as f:
+            f.write(str(os.getpid()))
+        try:
+            from base.bot import Bot
+            trainer = ContinuousTrainer(
+                Bot(auto_reconnect=False), directory, max_minutes=args.max_minutes,
+                dodge_target=args.dodge_target, literate_target=args.literate_target,
+                stop_age=args.stop_age or None, character=args.character,
+                initial_mode=args.initial_mode, buy_count=args.buy_count)
+            signal.signal(signal.SIGTERM, trainer.request_stop)
+            signal.signal(signal.SIGINT, trainer.request_stop)
+            signal.signal(signal.SIGHUP, trainer.request_stop)
+            trainer.save_state("starting")
+            result = trainer.run()
+            print(json.dumps(result, ensure_ascii=False), flush=True)
+            return 0 if result["reason"] in (
+                "age_reached", "max_minutes", "signal", "stop_file",
+                "all_targets_reached", "reading_limit", "keyboard") else 2
+        finally:
+            try:
+                os.unlink(os.path.join(directory, PID))
+            except FileNotFoundError:
+                pass
+
+
+def clear_stops(directory):
+    for name in (STOP, "free_train.stop"):
+        try:
+            os.unlink(os.path.join(directory, name))
+        except FileNotFoundError:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())
