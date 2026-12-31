@@ -78,6 +78,9 @@ class FakeBot:
                     "│【饮水】 %d / 320 [正常] │【经验】 109608 │\n"
                     "│【气血】 143 / 143 [100%%] │\n│【状态】 健康 │"
                     % (self.food, self.potential, self.water))
+        if c == "hpbrief":
+            return "#109.6K,%d,70,70,100,1405\n#143,143,%d,145,145,%d" % (
+                self.potential, getattr(self, "qi", 143), getattr(self, "jing", 145))
         if c == "skills":
             return ("│ 读书写字(literate) │新学乍用 │ %.2f/- │\n"
                     "│ 基本轻功(dodge) │不堪一击 │ %.2f/98 │" % (self.literate, self.dodge))

@@ -77,11 +77,25 @@ SANQIN_ROUTE = [
 ]
 
 ALLOWED = re.compile(
-    r"^(?:n|s|e|w|up|down|enter|out|look|hp|skills|i|score|mudage|save|"
+    r"^(?:n|s|e|w|up|down|enter|out|look|hp|hpbrief|skills|i|score|mudage|save|"
     r"look (?:jiudai|pot)|climb tree|du shu for [1-9][0-9]?|sleep|"
     r"eat (?:jitui|hu bing|bone)|drink(?: (?:jiudai|pot))?|fillall|"
     r"buy (?:jitui|jiudai)|gu yangzhou|qu yangzhou|xia)$"
 )
+
+
+FAINT_RE = re.compile(
+    r"^你的?眼前一黑|^你(?:现在)?正?昏迷|^你(?:已经)?昏倒在地|^你陷入昏迷|"
+    r"^接著什么也不知道了|^接着什么也不知道了")
+WEAK_RE = re.compile(r"你身子发虚|你的气血不足|你气血不足|你感到气血不足")
+DEATH_RE = re.compile(r"^你(?:已经)?死了|^你死亡了|^你被.{0,30}(?:杀死|击杀)了")
+REST_BELOW = 0.65
+REST_UNTIL = 0.90
+
+
+def verification(text):
+    t = clean(text)
+    return "fullme.pkuxkx.net/robot.php" in ft.strip_ansi(text) or "我看你是机器人吧" in t
 
 
 class Halt(Exception):
@@ -237,6 +251,12 @@ class ContinuousTrainer:
         self.location = None
         self.recoveries = 0
         self.sleeping = False
+        self.rest_needed = None
+        self.fainted = False
+        self.faint_count = 0
+        self.rest_count = 0
+        self.recovering = False
+        self.event_offset = None
 
     # ---------- 基础控制 ----------
     def log(self, msg):
@@ -267,16 +287,60 @@ class ContinuousTrainer:
             self.raw_sleep(min(1.0, max(0.0, end - self.clock())))
         self.check(interruptible)
 
+    def observe(self, text):
+        for line in clean(text).splitlines():
+            if DEATH_RE.search(line):
+                raise Halt("unsafe_status", line)
+            if FAINT_RE.search(line):
+                self.fainted = True
+                self.rest_needed = "昏倒"
+                self.location = None
+            elif WEAK_RE.search(line):
+                self.rest_needed = self.rest_needed or "身子发虚"
+
+    def scan_passive(self):
+        """读取指令间隙到达的服务器消息；底层客户端可能不会把它们放进下一次回复。"""
+        if self.event_offset is None:
+            return
+        path = os.path.join(self.dir, "session.log")
+        try:
+            with open(path, "rb") as f:
+                size = os.fstat(f.fileno()).st_size
+                if size < self.event_offset:
+                    self.event_offset = 0
+                f.seek(self.event_offset)
+                data = f.read()
+        except FileNotFoundError:
+            return
+        end = data.rfind(b"\n")
+        if end < 0:
+            return
+        self.event_offset += end + 1
+        text = data[:end + 1].decode("utf-8", "replace")
+        self.check_verification(text)
+        self.observe(text)
+
+    @staticmethod
+    def check_verification(text):
+        if verification(text):
+            raise Halt("verification_required", "游戏要求验证，等待人工处理")
+
     def send(self, cmd, wait=4.0, interruptible=True):
         if not ALLOWED.fullmatch(cmd):
             raise Halt("forbidden_command", cmd)
         self.check(interruptible)
+        self.scan_passive()
+        if self.fainted and not self.recovering:
+            raise Halt("fainted")
         out = self.bot.send(cmd, wait=wait) or ""
         t = clean(out)
-        if "fullme.pkuxkx.net/robot.php" in ft.strip_ansi(out) or "我看你是机器人吧" in t:
-            raise Halt("verification_required", "游戏要求验证，等待人工处理")
+        self.check_verification(out)
+        self.observe(t)
+        self.scan_passive()
         if getattr(self.bot, "disconnected", False):
             raise Halt("disconnected")
+        if self.fainted and not self.recovering:
+            raise Halt("fainted")
         return t
 
     def save_state(self, status, reason=None):
@@ -288,6 +352,8 @@ class ContinuousTrainer:
             "food": self.hp_last.get("食物"), "water": self.hp_last.get("饮水"),
             "potential": self.hp_last.get("潜能"),
             "purchases": self.purchases, "supply_trips": self.trips,
+            "qi": self.hp_last.get("气血"), "qi_max": self.hp_last.get("气血上限"),
+            "rests": self.rest_count,
             "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         p = os.path.join(self.dir, STATE)
@@ -309,8 +375,14 @@ class ContinuousTrainer:
                     raise Halt("potential_decreased", "%s -> %s" % (self.baseline_potential, pot))
                 else:
                     self.baseline_potential = pot
-                if hp.get("气血", 1) <= 0 or any(k in hp.get("状态", "") for k in ("昏迷", "死亡", "战斗")):
-                    raise Halt("unsafe_status", hp.get("状态", ""))
+                state = hp.get("状态", "")
+                if any(k in state for k in ("死亡", "战斗")):
+                    raise Halt("unsafe_status", state)
+                if hp.get("气血", 1) <= 0 or "昏迷" in state:
+                    self.fainted = True
+                    self.rest_needed = "昏倒"
+                    self.location = None
+                    raise Halt("fainted")
                 return hp
             self.wait(2)
         raise Halt("hp_unavailable")
@@ -353,14 +425,21 @@ class ContinuousTrainer:
     # ---------- 移动 ----------
     def look_location(self, interruptible=True):
         last = ""
-        for _ in range(2):
+        # 昏倒或回复延迟时只重复读取；未确认位置前不移动。
+        for attempt in range(7):
+            if attempt:
+                self.wait(5, interruptible)
             last = self.send("look", 4, interruptible=interruptible)
             k = identify(last)
             if k:
                 self.location = k
                 return k, last
-            if room_title(last):
+            if room_title(last) == "三秦客栈":
+                self.location = None
                 return None, last
+            if attempt == 0:
+                self.log("位置暂未识别，稍后重试读取：%s" % (room_title(last) or "无房间回复"))
+        self.location = None
         return None, last
 
     def move(self, d, dest, interruptible=True):
@@ -589,6 +668,150 @@ class ContinuousTrainer:
             raise Halt("water_low", str(hp["饮水"]))
         return hp
 
+    # ---------- 体能恢复 ----------
+    def read_vitals(self, allow_missing=False):
+        for attempt in range(1 if allow_missing else 3):
+            if attempt:
+                self.wait(3)
+            out = self.send("hpbrief", 4)
+            rows = [l for l in clean(out).splitlines() if l.startswith("#")]
+            for i in range(len(rows) - 1, 0, -1):
+                m = re.fullmatch(r"#(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+)", rows[i])
+                first = re.fullmatch(r"#[^,]+,(-?\d+),.*", rows[i - 1])
+                if m and first:
+                    max_qi, eff_qi, qi, max_jing, eff_jing, jing = map(int, m.groups())
+                    if max_qi <= 0 or max_jing <= 0:
+                        continue
+                    pot = int(first.group(1))
+                    if self.baseline_potential is not None and pot < self.baseline_potential:
+                        raise Halt("potential_decreased", "%s -> %s" % (self.baseline_potential, pot))
+                    self.baseline_potential = pot
+                    self.hp_last.update({"气血": qi, "气血上限": max_qi,
+                                         "精神": jing, "精神上限": max_jing, "潜能": pot})
+                    return self.hp_last, eff_qi
+            if allow_missing:
+                return None
+        raise Halt("hp_unavailable", "无法读取气血，停止练功")
+
+    @staticmethod
+    def low_vitals(hp):
+        return (hp["气血"] <= hp["气血上限"] * REST_BELOW or
+                hp["精神"] <= hp["精神上限"] * REST_BELOW)
+
+    def check_vitals(self):
+        self.scan_passive()
+        v, _ = self.read_vitals()
+        if v["气血"] <= 0 or v["精神"] < 0:
+            self.fainted = True
+            self.rest_needed = "昏倒"
+        if self.fainted or self.rest_needed or self.low_vitals(v):
+            self.rest_recover(self.rest_needed or "气血或精神偏低")
+            return True
+        return False
+
+    def confirm_location(self):
+        actual, text = self.look_location()
+        if actual is None:
+            if room_title(text) == "三秦客栈":
+                self.return_from_changan()
+                actual, text = self.look_location()
+            if actual is None:
+                self.location = None
+                raise Halt("unknown_location", room_title(text) or "未知")
+        self.location = actual
+        hp = self.get_hp()
+        return hp
+
+    def rest_recover(self, why):
+        fainted = self.fainted
+        self.rest_count += 1
+        self.fainted = False
+        self.rest_needed = None
+        if fainted:
+            self.faint_count += 1
+            if self.faint_count > 2:
+                raise Halt("repeated_faint", "多次昏倒，停止练功")
+        self.log("开始休息恢复：%s 气血=%s/%s 精神=%s/%s" % (
+            why, self.hp_last.get("气血"), self.hp_last.get("气血上限"),
+            self.hp_last.get("精神"), self.hp_last.get("精神上限")))
+        self.recovering = True
+        try:
+            start = self.clock()
+            slept = False
+            sleep_start = None
+            supplied = False
+            if fainted:
+                self.wait(20)
+            elif why in ("身子发虚",):
+                self.wait(15)
+            while True:
+                self.check()
+                self.scan_passive()
+                if self.fainted:
+                    self.fainted = False
+                    self.faint_count += 1
+                    if self.faint_count > 2:
+                        raise Halt("repeated_faint", "多次昏倒，停止练功")
+                    self.wait(20)
+                result = self.read_vitals(allow_missing=True)
+                if result is not None:
+                    v, eff = result
+                    # 只在最大气血受损且气血已补到有效上限、仍高于休息阈值时放宽目标。
+                    qi_goal = v["气血上限"] * REST_UNTIL
+                    if 0 < eff < qi_goal and eff > v["气血上限"] * 0.75:
+                        qi_goal = eff
+                    recovered = (v["气血"] >= qi_goal and
+                                 v["精神"] >= v["精神上限"] * REST_UNTIL)
+                    if recovered and not self.fainted:
+                        break
+                self.save_state("running")
+                elapsed = self.clock() - start
+                if elapsed >= 60 and not supplied and result is not None and result[0]["气血"] > 0:
+                    supplied = True
+                    hp = self.get_hp()
+                    if hp["食物"] < hp["食物上限"] * 0.55 or hp["饮水"] < hp["饮水上限"] * 0.55:
+                        actual, text = self.look_location()
+                        if actual is None:
+                            raise Halt("unknown_location", room_title(text) or "未知")
+                        self.maintain()
+                        continue
+                if (elapsed >= 180 and not slept and result is not None
+                        and result[0]["气血"] > 0):
+                    # 自然恢复不足时，只有确认处于已知安全地点才去客店睡觉。
+                    slept = True
+                    self.fainted = False
+                    actual, text = self.look_location()
+                    if actual is None:
+                        raise Halt("unknown_location", room_title(text) or "未知")
+                    self.get_hp()
+                    self.log("自然恢复较慢，前往客店睡觉")
+                    try:
+                        self.sleep_at_inn()
+                    except Halt as e:
+                        if e.reason != "no_money":
+                            raise
+                        self.log("钱不足，继续原地休息")
+                        sleep_start = self.clock()
+                    else:
+                        start = self.clock()
+                        continue
+                if elapsed >= 300 or (slept and sleep_start is None and elapsed >= 180):
+                    raise Halt("recovery_timeout", "休息后气血或精神仍未恢复")
+                self.check_age()
+                self.wait(15 if result is not None else 5)
+        finally:
+            self.recovering = False
+
+        self.rest_needed = None
+        self.location = None
+        self.confirm_location()
+        desired = "bed" if self.mode == "read" and self.location == "bed" else "square"
+        if self.location != desired:
+            self.go(desired)
+        self.log("休息恢复完成 气血=%s/%s 精神=%s/%s location=%s" % (
+            self.hp_last.get("气血"), self.hp_last.get("气血上限"),
+            self.hp_last.get("精神"), self.hp_last.get("精神上限"), self.location))
+
     # ---------- 休息 ----------
     def sleep_at_inn(self):
         inn = self.location in ("bed",)
@@ -610,11 +833,18 @@ class ContinuousTrainer:
                 end = self.clock() + 150
                 while self.clock() < end:
                     self.raw_sleep(2)
-                    pulled = clean(self.bot.pull() or "")
+                    raw_pulled = self.bot.pull() or ""
+                    pulled = clean(raw_pulled)
+                    self.check_verification(raw_pulled)
+                    self.scan_passive()
+                    self.observe(pulled)
                     if "醒来" in pulled:
                         self.sleeping = False
                         self.log("睡觉完成")
                         return
+                    if self.fainted and not self.recovering:
+                        self.sleeping = False
+                        raise Halt("fainted")
                 raise Halt("sleep_timeout")
             self.log("暂未睡着：%s" % self.short(out))
             self.wait(10)
@@ -655,11 +885,18 @@ class ContinuousTrainer:
         last_log = self.clock()
         progress_at = self.clock()
         try:
+            try:
+                self.event_offset = os.path.getsize(os.path.join(self.dir, "session.log"))
+            except FileNotFoundError:
+                self.event_offset = None
             self.log("start max_minutes=%g dodge_target=%g literate_target=%g stop_age=%s" %
                      (self.max_minutes, self.dodge_target, self.literate_target, self.stop_age))
             while True:
                 try:
                     self.check()
+                    self.scan_passive()
+                    if self.fainted:
+                        raise Halt("fainted")
                     self.check_age(force=self.last_age_check is None)
                     if self.level["climb"] is None:
                         # 首次及重连后重新确认位置。
@@ -673,10 +910,25 @@ class ContinuousTrainer:
                         self.skills()
                     self.choose_mode()
 
+                    if self.check_vitals():
+                        last_maintenance = -1e9
+                        progress_at = self.clock()
+
                     if self.clock() - last_maintenance >= 45:
                         self.maintain()
                         last_maintenance = self.clock()
                     self.training_location()
+
+                    # 补给可能改变位置；每次训练前确保仍在对应训练地点。
+                    expected = "bed" if self.mode == "read" else "square"
+                    if self.location != expected:
+                        self.confirm_location()
+                        self.training_location()
+                        if self.location != expected:
+                            actual, text = self.look_location()
+                            if actual != expected:
+                                raise Halt("unknown_location" if actual is None else "navigation_failed",
+                                           room_title(text) or self.location or "未知")
 
                     before = self.level[self.mode]
                     mode = self.mode
@@ -691,6 +943,15 @@ class ContinuousTrainer:
                         else:
                             status = ft.classify_read(out)
                     self.iterations += 1
+
+                    if self.rest_needed:
+                        self.rest_recover(self.rest_needed)
+                        last_maintenance = -1e9
+                        progress_at = self.clock()
+                        failed_replies = 0
+                        self.skills()
+                        self.save_state("running")
+                        continue
 
                     if reached_limit(out):
                         self.skills()
@@ -766,6 +1027,14 @@ class ContinuousTrainer:
                         last_log = self.clock()
                     self.save_state("running")
                 except Halt as e:
+                    if e.reason == "fainted":
+                        self.fainted = True
+                        self.rest_recover(self.rest_needed or "昏倒")
+                        last_maintenance = -1e9
+                        progress_at = self.clock()
+                        failed_replies = 0
+                        self.save_state("running")
+                        continue
                     if e.reason != "disconnected" or self.recoveries >= 2:
                         raise
                     self.check()
