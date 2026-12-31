@@ -163,6 +163,7 @@ def snapshot(hp, skills):
         "water": h.get("饮水"), "water_max": h.get("饮水上限"),
         "max_neili": h.get("内力上限"), "max_jingli": h.get("精力上限"),
         "taoism": s.get("taoism"),
+        "tired": "疲倦" in ANSI.sub("", hp or ""),
     }
 
 
@@ -243,15 +244,24 @@ class FreeCaiqi:
         self.log("到达 " + NAMES[target])
 
     def state(self):
-        hp = self.send("hp")
-        skills = self.send("skills")
-        for _ in range(2):
+        req = ("exp", "pot", "qi", "max_qi", "jing", "max_jing", "food", "water")
+        hp = ""
+        for attempt in range(4):
+            hp = self.send("hp")
+            h = snapshot(hp, "")
+            if all(h[k] is not None for k in req):
+                break
+            if attempt < 3:
+                self.sleep(8 if "频繁" in hp else 2)
+        skills = ""
+        for attempt in range(4):
+            skills = self.send("skills")
             if Bot.parse_skills(skills):
                 break
-            self.sleep(2)
-            skills = self.send("skills")
+            if attempt < 3:
+                self.sleep(6 if ("刚查看过" in skills or "频繁" in skills) else 2)
         st = snapshot(hp, skills)
-        missing = [k for k in ("exp", "pot", "qi", "max_qi", "jing", "max_jing", "food", "water") if st[k] is None]
+        missing = [k for k in req if st[k] is None]
         if missing:
             raise Stop("无法读取角色状态：" + ",".join(missing))
         if self.initial_pot is None:
@@ -283,7 +293,7 @@ class FreeCaiqi:
         start = self.where()
         before = self.state()
         result["before"] = before
-        if start == HOME and "疲倦" in self.send("hp"):
+        if start == HOME and before.get("tired"):
             self.send("sleep")
             self.sleep(3)
             before = self.state()

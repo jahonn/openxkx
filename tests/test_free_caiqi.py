@@ -165,6 +165,30 @@ class FreeCaiqiTest(unittest.TestCase):
             with self.assertRaises(f.Stop):
                 j.send(c)
 
+    def test_hp_throttle_retries_and_succeeds(self):
+        b = FakeBot()
+        orig = b.send
+        throttles = [0]
+
+        def send(cmd, **kw):
+            if cmd == "hp" and throttles[0] < 2:
+                throttles[0] += 1
+                b.cmds.append(cmd)
+                return "你用HP太频繁了，请尽量使用hpbrief命令，节约系统资源，谢谢。"
+            return orig(cmd, **kw)
+
+        b.send = send
+        r = self.job(b).run()
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["home"])
+        self.assertEqual(throttles[0], 2)
+
+    def test_run_does_not_call_extra_hp_for_tired_check(self):
+        b = FakeBot(period="下午")
+        r = self.job(b).run()
+        self.assertEqual(r["reason"], "outside_time")
+        self.assertEqual(b.cmds.count("hp"), 1)
+
     def test_potential_drop_stops(self):
         b = FakeBot()
         j = self.job(b)
