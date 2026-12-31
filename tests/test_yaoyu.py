@@ -278,5 +278,143 @@ class FlowTests(unittest.TestCase):
             importlib.reload(y)
 
 
+class HerbFallbackTests(unittest.TestCase):
+    def simulate(self, linan_stock=True, initial_gouqi=False):
+        class Game:
+            def __init__(self):
+                self.room = "中央广场"
+                self.sent = []
+                self.items = set(["生甘草", "地骨皮"])
+                if initial_gouqi:
+                    self.items.remove("地骨皮")
+                    self.items.add("枸杞")
+                    self.items.add("蛇床子")
+
+            def send(self, cmd, wait=4.0):
+                self.sent.append(cmd)
+                if cmd == "look":
+                    return self.room + " - \n"
+                if cmd == "xiao gouqi":
+                    self.items.remove("枸杞")
+                    self.items.add("地骨皮")
+                    return "你削去枸杞的根皮，得到一片地骨皮。"
+                if cmd == "i":
+                    names = {"生甘草": "生甘草(Sheng gancao)", "地骨皮": "地骨皮(Digu pi)",
+                             "蛇床子": "蛇床子(Shechuang zi)", "枸杞": "枸杞(Gouqi)"}
+                    return " ".join(names[x] for x in self.items)
+                if cmd == "list 蛇床子" and self.room == "祚德庙" and linan_stock:
+                    return "│im_359      │蛇床子(shechuang zi)      │5银                 │523         │"
+                if cmd == "buy im_359":
+                    self.items.add("蛇床子")
+                    return "你向当铺买下一枚蛇床子。"
+                if cmd.startswith("list "):
+                    return ""
+                return self.room + " - \n"
+
+        g = Game()
+        bot = make(g)
+
+        def walk(steps, expect=None):
+            for step in steps:
+                bot.send(step)
+            if expect:
+                g.room = expect
+            elif steps == ["w", "n"]:
+                g.room = "中央广场"
+            bot.room = g.room
+
+        def route(steps, expect):
+            for step in steps:
+                bot.send(step)
+            g.room = bot.room = expect
+
+        def cross(northbound=False):
+            g.room = bot.room = "扬子津" if northbound else "京口渡"
+
+        bot.walk = walk
+        bot.linan_route = route
+        bot.cross_yangtze = cross
+        return g, bot
+
+    def test_yangzhou_out_of_stock_buys_in_linan_and_returns(self):
+        g, bot = self.simulate()
+        result = bot.buy_missing_herbs(["蛇床子"])
+        self.assertEqual(result, {"蛇床子": "linan:im_359"})
+        self.assertEqual(g.sent.count("buy im_359"), 1)
+        self.assertEqual(g.room, "中央广场")
+
+    def test_linan_out_of_stock_returns_and_stops(self):
+        g, bot = self.simulate(linan_stock=False)
+        with self.assertRaises(y.YaoyuError):
+            bot.buy_missing_herbs(["蛇床子"])
+        self.assertEqual(g.room, "中央广场")
+        self.assertFalse(any(c.startswith("buy ") for c in g.sent))
+
+    def test_uses_existing_gouqi_without_buying(self):
+        g, bot = self.simulate(initial_gouqi=True)
+        bot.buy_missing_herbs(["地骨皮"])
+        self.assertIn("xiao gouqi", g.sent)
+        self.assertFalse(any(c.startswith("buy ") or c.startswith("list ") for c in g.sent))
+
+    def test_yangtze_crossing_retries_after_boat_unavailable(self):
+        class Ferry:
+            def __init__(self):
+                self.asks = 0
+                self.room = "京口渡"
+                self.sent = []
+
+            def send(self, cmd, wait=4.0):
+                self.sent.append(cmd)
+                if cmd == "ask liang about 过江":
+                    self.asks += 1
+                    return ""
+                if cmd == "enter":
+                    if self.asks < 2:
+                        return "什么？"
+                    self.room = "长江渡船"
+                    return "长江渡船 - \n"
+                if cmd == "look":
+                    out = self.room + " - \n"
+                    if self.room == "长江渡船":
+                        self.room = "扬子津"
+                    return out
+                return ""
+
+        f = Ferry()
+        bot = make(f)
+        bot.cross_yangtze(northbound=True)
+        self.assertEqual(f.asks, 2)
+        self.assertEqual(bot.room, "扬子津")
+
+
+class SpringRouteTests(unittest.TestCase):
+    def test_return_from_spring_uses_four_west_steps(self):
+        rooms = ["金刚台", "官道", "东门", "东市", "小广场", "西市", "中原马车行"]
+        expected = ["nu", "nw", "w", "w", "w", "w", "n"]
+        self.assertEqual(y.SPRING_TO_XINYANG_STATION, expected)
+
+    def test_resume_preserves_existing_spring_water(self):
+        g = FakeGame()
+        orig = g.send
+
+        def send(cmd, wait=4.0):
+            if cmd == "look pot":
+                g.sent.append(cmd)
+                return "水壶(Pot)\n里面装满了温泉水。"
+            if cmd == "i":
+                return orig(cmd, wait) + "大木桶(Mu tong)\n"
+            return orig(cmd, wait)
+
+        g.send = send
+        bot = make(g)
+        calls = []
+        bot.ensure_supplies = lambda: calls.append("supplies")
+        bot.fill_spring_water = lambda: calls.append("fill")
+        bot.enter_bathhouse = lambda gender=None: calls.append("bathhouse")
+        bot.bathe = lambda tub: calls.append("bathe")
+        bot.run()
+        self.assertEqual(calls, ["supplies", "bathhouse", "bathe"])
+
+
 if __name__ == "__main__":
     unittest.main()

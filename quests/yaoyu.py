@@ -67,8 +67,20 @@ YZ_SQUARE_TO_CARRIAGE = ["s", "s", "w", "w"]
 YZ_CARRIAGE_TO_SQUARE = ["e", "e", "n", "n"]
 YZ_SQUARE_TO_BATH = ["s", "s", "w", "w", "e", "e", "s", "w", "w"]
 XINYANG_STATION_TO_SPRING = ["s", "e", "e", "e", "e", "e", "w", "se", "sd"]
-SPRING_TO_XINYANG_STATION = ["nu", "nw", "w", "w", "w", "w", "w", "n"]
+SPRING_TO_XINYANG_STATION = ["nu", "nw", "w", "w", "w", "w", "n"]
 
+
+YZ_SQUARE_TO_YANGZIJIN = ["s", "s", "s", "s", "su", "se", "su", "e"]
+YANGZIJIN_TO_YZ_SQUARE = ["w", "nd", "nw", "nd", "n", "n", "n", "n"]
+JINGKOU_TO_LINAN = [
+    "w", "se", "se", "e", "e", "e", "e", "walk suzhou",
+    "s", "s", "s", "s", "s", "s", "se", "su", "sd", "s", "s", "s",
+    "walk linan", "n", "w",
+]
+LINAN_TO_JINGKOU = [
+    "e", "s", "walk jiaxing", "n", "n", "n", "nu", "nd", "nw",
+    "n", "n", "n", "n", "n", "n", "walk zhenjiang", "walk yangzhou",
+]
 
 class YaoyuError(Exception):
     pass
@@ -238,7 +250,7 @@ PLAN_STEPS = [
     "回程：药铺 n;e;ne 马车行 gu beijing，北京 gu hebei 到大河车马行，w;s;se;sw;e 到黄河北岸渡口，"
     "ask jian qihua about 过河 + enter，南岸 node walk qufudk_yz 到扬州中央广场。",
     "灌温泉水：扬州中央广场 s;s;w;w 马车行 gu xinyang，信阳 s;e;e;e;e;e;w;se;sd 到汤泉池 fill pot，"
-    "原路 nu;nw;w;w;w;w;w;n 回马车行 gu yangzhou。",
+    "原路 nu;nw;w;w;w;w;n 回马车行 gu yangzhou。",
     "扬州中央广场 s;s;w;w;e;e;s;w;w 到贵妃浴场，give zhaodai 30 silver，enter，e（女 w）进浴室，drop mu tong，look mu tong 读编号。",
     "倒水前逐个 drop jiudai 放下所有牛皮酒袋；add zi/pi/sheng gancao to <编号>；pour tong 至少 3 次且为温泉水；look mu tong 见「一滩温泉水」。",
     "xizao <编号>，等待（约 1–2 分钟）后 out；wear all；捡回酒袋；note 与 score -xiantian 核对。",
@@ -387,6 +399,15 @@ class YaoyuBot:
         bought = {}
         if not missing:
             return bought
+        missing = list(missing)
+        initial = parse_inventory(self.send("i", wait=3.0))
+        for herb, (alt, process) in HERB_ALT.items():
+            if herb in missing and initial.get(alt, 0) > 0:
+                self.send(process, wait=3.0)
+        if any(initial.get(HERB_ALT[h][0], 0) > 0 for h in missing if h in HERB_ALT):
+            missing = missing_herbs(parse_inventory(self.send("i", wait=3.0)))
+        if not missing:
+            return bought
         self.goto_yangzhou_square()
         self.walk(["s", "e"], expect="当铺")
         for herb in list(missing):
@@ -410,8 +431,78 @@ class YaoyuBot:
         self.walk(["w", "n"], expect="中央广场")
         inv = parse_inventory(self.send("i", wait=3.0))
         still = missing_herbs(inv)
+        if "蛇床子" in still:
+            self.log("扬州当铺缺少蛇床子，改去临安府祚德庙购买")
+            item = self.buy_linan_herbs(still)
+            bought.update(item)
+            inv = parse_inventory(self.send("i", wait=3.0))
+            still = missing_herbs(inv)
         if still:
             raise YaoyuError("仍缺药材: %s（扬州当铺可能断货，可改去临安/泉州/杭州当铺）" % "、".join(still))
+        return bought
+
+    def linan_route(self, steps, expect):
+        for step in steps:
+            if "皇城" in (self.room or "") or "皇宫" in (self.room or ""):
+                raise YaoyuError("进入了不应经过的皇城区域，停止移动")
+            self.room = None
+            out = self.send(step, wait=15.0 if step.startswith("walk ") else 3.0)
+            if not self.room:
+                self.sleep(1.5)
+                self.where()
+            if not self.room:
+                raise YaoyuError("前往临安或返程时无法确认位置（指令 %s）" % step)
+            if "停了下来" in out and step.startswith("walk ") and not (step == "walk yangzhou" and self.room == "京口渡"):
+                raise YaoyuError("自动行走中断（%s，当前 %s）" % (step, self.room))
+
+        self.room = None
+        self.where()
+        if self.room != expect:
+            raise YaoyuError("江南路线未到达 %s（当前 %s）" % (expect, self.room))
+
+    def cross_yangtze(self, northbound=False):
+        boatman = "liang" if northbound else "wenren"
+        target = "扬子津" if northbound else "京口渡"
+        if self.where() == target:
+            return
+        boarded = self.room == "长江渡船"
+        for _ in range(8):
+            if boarded:
+                break
+            self.send("ask %s about 过江" % boatman, wait=3.0)
+            self.room = None
+            self.send("enter", wait=3.0)
+            if not self.room:
+                self.where()
+            if self.room in ("长江渡船", target):
+                boarded = True
+                break
+            self.sleep(5.0)
+            if self.where() == target:
+                return
+        if boarded:
+            for _ in range(12):
+                self.room = None
+                if self.where() == target:
+                    return
+                self.sleep(4.0)
+        raise YaoyuError("渡长江失败，未能到达%s（当前 %s）" % (target, self.room))
+
+    def buy_linan_herbs(self, missing):
+        self.goto_yangzhou_square()
+        self.linan_route(YZ_SQUARE_TO_YANGZIJIN, "扬子津")
+        self.cross_yangtze(northbound=False)
+        self.linan_route(JINGKOU_TO_LINAN, "祚德庙")
+        bought = {}
+        for herb in missing:
+            listing = self.send("list " + herb, wait=4.0)
+            item = parse_pawn_list(listing, herb)
+            if item:
+                self.send("buy " + item, wait=3.0)
+                bought[herb] = "linan:" + item
+        self.linan_route(LINAN_TO_JINGKOU, "京口渡")
+        self.cross_yangtze(northbound=True)
+        self.linan_route(YANGZIJIN_TO_YZ_SQUARE, "中央广场")
         return bought
 
     # ---------------- tub ----------------
@@ -665,8 +756,13 @@ class YaoyuBot:
         if st["inventory"].get("大木桶", 0) <= 0:
             result["steps"].append({"tub": self.get_tub()})
             self.return_to_yangzhou_from_jinyang()
-        self.ensure_supplies()
-        self.fill_spring_water()
+        inv = parse_inventory(self.send("i", wait=3.0))
+        existing_spring = inv.get("水壶", 0) > 0 and pot_has_spring(self.send("look pot", wait=3.0))
+        if existing_spring:
+            self.log("水壶已有温泉水，直接前往贵妃浴场")
+        else:
+            self.ensure_supplies()
+            self.fill_spring_water()
         self.enter_bathhouse(st.get("gender"))
         prep = self.prepare_tub()
         result["steps"].append({"prepare": prep})

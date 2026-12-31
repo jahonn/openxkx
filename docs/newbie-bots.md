@@ -91,10 +91,10 @@ OPENXKX_DIR=/path/to/account python3 -m quests.qufu_chaojing deposit
 14 岁起每岁可在扬州贵妃浴场药浴一次，连续四年后有机会增加先天根骨。流程依据 Wiki「解密：晋阳药铺」和顾清和 14 岁、15 岁实测（2026-12-30 10:31–11:26）：
 
 1. `note` 看是否已有「<年龄>岁时经历药浴」（笔记只保留最近一次），已泡过则 `run` 直接跳过。
-2. `i` 检查生甘草、地骨皮、蛇床子。缺的去扬州当铺（中央广场 `s;e`）`list <药材>`，按 `im_N` 编号 `buy im_N`。地骨皮缺货时买枸杞后 `xiao gouqi`，生甘草缺货时买甘草后 `bo gancao`。15 岁实测中扬州当铺没有蛇床子，是在临安当铺（祚德庙）买到的；都买不到时脚本会停下并提示。
+2. `i` 检查生甘草、地骨皮、蛇床子。缺的去扬州当铺（中央广场 `s;e`）`list <药材>`，按 `im_N` 编号 `buy im_N`。地骨皮缺货时买枸杞后 `xiao gouqi`，生甘草缺货时买甘草后 `bo gancao`。身上已有枸杞、甘草而缺对应药材时，脚本先加工现有材料。2027-01-01 十六岁实测中扬州当铺和扬州药铺都没有蛇床子；此时脚本会过长江到临安府祚德庙购买（5 两白银），再原路渡江回扬州中央广场。去程：中央广场 `s;s;s;s;su;se;su;e` 到扬子津，`ask wenren about 过江`、`enter` 到京口渡，再经镇江、苏州、嘉兴到临安大理寺，`n;w` 到祚德庙。某些组合长路径 `node walk zjdk_hz` 会提示「你因为种种原因停了下来」，因此脚本逐段移动并使用内建 `walk suzhou`、`walk linan` 等路径。返程用内建 `walk jiaxing`、`walk zhenjiang`、`walk yangzhou` 到京口渡，`ask liang about 过江` 回扬子津。都买不到时脚本会停下并提示。船到岸后有时需要再次向船老大询问过江。
 3. 去晋阳药铺找郝巴 `ask hao about 木桶`。路线不依赖路引：长安关中马车行 `gu qufu` 到曲阜，`e;e;n;n;nw;nw;nw` 到黄河南岸渡口，`ask zha hong about 过河` 后 `enter` 上船；北岸 `w;ne;nw;n;e` 到大河车马行 `gu jinyang`，晋阳 `sw;w;s` 到药铺。郝巴若说「你不是刚从我这拿过木桶？」，脚本 `save` + `quit` 重登（落在长安三秦客栈），再走一遍。
 4. 回程：药铺 `n;e;ne` 到马车行 `gu beijing`，北京 `gu hebei` 到大河车马行，`w;s;se;sw;e` 到黄河北岸渡口，`ask jian qihua about 过河` 后 `enter`，南岸 `node walk qufudk_yz` 回扬州中央广场。
-5. 灌温泉水：扬州马车行 `gu xinyang`，信阳 `s;e;e;e;e;e;w;se;sd` 到汤泉池 `fill pot`（水壶里原有的水酒会被倒掉），原路返回。
+5. 灌温泉水（水壶已有温泉水时保留，直接去浴场）：扬州马车行 `gu xinyang`，信阳 `s;e;e;e;e;e;w;se;sd` 到汤泉池 `fill pot`（水壶里原有的水酒会被倒掉），原路返回。 返程：`nu;nw;w;w;w;w;n`（2027-01-01 实测只向西四步；五步会走到西门以北的城墙脚下）。
 6. 贵妃浴场（中央广场 `s;s;w;w;e;e;s;w;w`）`give zhaodai 30 silver`，`enter`，男 `e` / 女 `w` 进浴室，`drop mu tong`，`look mu tong` 读编号。随身白银不足 30 两时停止。
 7. **倒水前逐个 `drop jiudai` 放下所有牛皮酒袋**。15 岁实测时酒袋会抢 `pour tong`，把米酒倒进木桶；`drop 5 jiudai` 一次丢多个没有生效，所以逐个丢。然后 `add zi to N`、`add pi to N`、`add sheng gancao to N`，`pour tong` 至少 3 次且回复为温泉水，`look mu tong` 看到「一滩温泉水」后 `xizao N`。
 8. 泡完 `out`，`wear all`，捡回酒袋，用 `note` 和 `score -xiantian` 核对。
