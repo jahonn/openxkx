@@ -101,6 +101,8 @@ OPENXKX_DIR=/path/to/account python3 -m quests.qufu_chaojing deposit
 7. **倒水前逐个 `drop jiudai` 放下所有牛皮酒袋**。15 岁实测时酒袋会抢 `pour tong`，把米酒倒进木桶；`drop 5 jiudai` 一次丢多个没有生效，所以逐个丢。然后 `add zi to N`、`add pi to N`、`add sheng gancao to N`，`pour tong` 至少 3 次且回复为温泉水，`look mu tong` 看到「一滩温泉水」后 `xizao N`。
 8. 泡完 `out`，`wear all`，捡回酒袋，用 `note` 和 `score -xiantian` 核对。
 
+移动与恢复：游戏提示「虽然不快，但离目标越来越近了」时，脚本重复同一方向，最多重试 5 次；江南路线任一步失败即停止。重登若回到扬州客店或客店里间，脚本会走回扬州中央广场；退出游戏的指令只发送一次。买完药材后若随身白银不足 30 两，脚本会到扬州钱庄只取出差额。角色死亡时停止；`run --stop-on-verification` 遇到人工验证时停止。
+
 日志写入数据目录下的 `yaoyu.log`。全程前台运行。
 
 ```bash

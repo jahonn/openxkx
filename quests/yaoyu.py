@@ -410,9 +410,23 @@ class YaoyuBot:
         }
 
     # ---------------- herbs ----------------
+    def leave_yangzhou_inn(self):
+        text = re.sub(r"\s+", "", self.look_text or "")
+        route = None
+        if self.room == "客店" and "这是一家价钱低廉的客栈" in text and "客店的主人从不露面" in text:
+            route = ["w", "s"]
+        elif self.room == "客店里间" and "十几张小木床" in text:
+            route = ["out", "down", "w", "s"]
+        if route:
+            self.linan_route(route, "中央广场")
+            return True
+        return False
+
     def goto_yangzhou_square(self):
         room = self.where()
         if room == "中央广场":
+            return
+        if self.leave_yangzhou_inn():
             return
         if room == "京兆府侧厅":
             self.walk(SIDE_TO_CARRIAGE, expect="关中马车行")
@@ -557,16 +571,26 @@ class YaoyuBot:
         if self._relogin:
             return self._relogin(self)
         self.send("save", wait=3.0)
+        # quit 主动断开连接；禁止基础客户端在重连后重发 quit，否则会再次退出。
+        has_auto = hasattr(self.bot, "auto_reconnect")
+        previous_auto = getattr(self.bot, "auto_reconnect", None)
+        if has_auto:
+            self.bot.auto_reconnect = False
         try:
             self.bot.send("quit", wait=4.0)
         except Exception:
             pass
+        finally:
+            if has_auto:
+                self.bot.auto_reconnect = previous_auto
         self.sent.append("quit")
         self.log(">>> quit")
         self.sleep(5.0)
         ok = False
         if hasattr(self.bot, "reconnect"):
             ok = bool(self.bot.reconnect())
+            if ok and hasattr(self.bot, "disconnected"):
+                self.bot.disconnected = False
         out = self.look()
         if "玩家要约" in out or "agree " in out:
             acc_id = self._account_id()
@@ -619,6 +643,8 @@ class YaoyuBot:
             self.walk(SIDE_TO_CARRIAGE, expect="关中马车行")
         elif room == "三秦客栈":
             self.walk(SANQIN_TO_CARRIAGE, expect="关中马车行")
+        elif self.leave_yangzhou_inn():
+            self.walk(YZ_CARRIAGE_TO_SQUARE, expect="中原马车行")
         elif room == "中央广场":
             self.walk(YZ_SQUARE_TO_CARRIAGE, expect="中原马车行")
         if self.room in ("关中马车行", "中原马车行"):
@@ -699,6 +725,20 @@ class YaoyuBot:
         self.carriage("yangzhou")
         self.where()
         self.walk(YZ_CARRIAGE_TO_SQUARE, expect="中央广场")
+
+    def ensure_bath_fee(self):
+        inv = parse_inventory(self.send("i", wait=3.0))
+        silver = inv.get("白银", 0)
+        if silver >= BATH_FEE_SILVER:
+            return
+        self.goto_yangzhou_square()
+        self.walk(["n", "w"], expect="扬州钱庄")
+        need = BATH_FEE_SILVER - silver
+        self.send("qu %d silver" % need, wait=3.0)
+        self.walk(["e", "s"], expect="中央广场")
+        silver = parse_inventory(self.send("i", wait=3.0)).get("白银", 0)
+        if silver < BATH_FEE_SILVER:
+            raise YaoyuError("随身白银 %d 两，不足浴场 %d 两，请先用曲阜抄经赚取银两" % (silver, BATH_FEE_SILVER))
 
     # ---------------- bath ----------------
     def enter_bathhouse(self, gender=None):
@@ -803,6 +843,7 @@ class YaoyuBot:
         if st["inventory"].get("大木桶", 0) <= 0:
             result["steps"].append({"tub": self.get_tub()})
             self.return_to_yangzhou_from_jinyang()
+        self.ensure_bath_fee()
         inv = parse_inventory(self.send("i", wait=3.0))
         existing_spring = inv.get("水壶", 0) > 0 and pot_has_spring(self.send("look pot", wait=3.0))
         if existing_spring:

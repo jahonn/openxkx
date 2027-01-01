@@ -76,3 +76,46 @@ class YaoyuSlowMoveTests(unittest.TestCase):
         with self.assertRaisesRegex(y.YaoyuError, "多次仍未完成"):
             bot.send("w")
         self.assertEqual(g.sent, ["w"] * 6)
+
+class YaoyuReloginTests(unittest.TestCase):
+    def test_quit_disables_automatic_replay_and_restores_setting(self):
+        class LoginGame:
+            auto_reconnect = True
+            disconnected = False
+
+            def __init__(self):
+                self.sent = []
+                self.quit_auto = None
+
+            def send(self, cmd, wait=4.0):
+                self.sent.append(cmd)
+                if cmd == "quit":
+                    self.quit_auto = self.auto_reconnect
+                    self.disconnected = True
+                if cmd == "look":
+                    return "客店 - \n这是一家价钱低廉的客栈。客店的主人从不露面。"
+                return ""
+
+            def reconnect(self):
+                return True
+
+        g = LoginGame()
+        bot = y.YaoyuBot(g, data_dir=tempfile.mkdtemp(), sleep=lambda _: None)
+        bot.relogin()
+        self.assertEqual(g.sent.count("quit"), 1)
+        self.assertFalse(g.quit_auto)
+        self.assertTrue(g.auto_reconnect)
+        self.assertFalse(g.disconnected)
+
+    def test_yangzhou_inn_returns_to_square(self):
+        g = SequenceGame([])
+        bot = y.YaoyuBot(g, data_dir=tempfile.mkdtemp(), sleep=lambda _: None)
+        bot.room = "客店"
+        bot.look_text = "客店 - \n这是一家价钱低廉的客栈。客店的主人从不露面。"
+        calls = []
+        bot.linan_route = lambda steps, expect: calls.append((steps, expect))
+        self.assertTrue(bot.leave_yangzhou_inn())
+        self.assertEqual(calls, [(["w", "s"], "中央广场")])
+        bot.room = "客店"
+        bot.look_text = "客店 - \n另一座城市的客店。"
+        self.assertFalse(bot.leave_yangzhou_inn())
