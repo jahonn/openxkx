@@ -286,9 +286,11 @@ class YaoyuBot:
         self.sent.append(cmd)
         self.log(">>> " + cmd)
         out = self.bot.send(cmd, wait=wait) or ""
+        self.check_safety(out)
         if "系统喘气中" in out or "你说话太快" in out:
             self.sleep(2.0)
             out = self.bot.send(cmd, wait=wait) or ""
+            self.check_safety(out)
         name = room_name(out)
         if name:
             self.room = name
@@ -296,6 +298,18 @@ class YaoyuBot:
         if is_fullme_challenge(out):
             self.solve_fullme()
         return out
+
+    def check_safety(self, out):
+        t = strip_ansi(out)
+        for line in t.splitlines():
+            line = line.strip().lstrip(">").strip()
+            if line.startswith(">>>") or line.startswith("【"):
+                continue
+            if re.search(r"你的死亡经过已经被记录|师门弟子及时赶到，将你送入", line):
+                raise YaoyuError("角色被击倒或死亡，停止药浴流程：" + line)
+        if getattr(self, "stop_on_verification", False) and is_fullme_challenge(out):
+            self.log("verification_required; stopping without solving")
+            raise YaoyuError("verification_required：游戏要求人工验证，已停止")
 
     def solve_fullme(self):
         solver = self.fullme_solver
@@ -779,6 +793,7 @@ def main(argv=None):
     sub.add_parser("plan")
     rp = sub.add_parser("run")
     rp.add_argument("--dry-run", action="store_true", help="只检查状态并输出计划")
+    rp.add_argument("--stop-on-verification", action="store_true", help="遇到人工验证时停止，不自动处理验证码")
     args = ap.parse_args(argv)
     if args.cmd == "plan":
         print(json.dumps({"plan": PLAN_STEPS}, ensure_ascii=False, indent=1))
@@ -788,6 +803,7 @@ def main(argv=None):
         return 1
     from base.bot import Bot
     yb = YaoyuBot(Bot())
+    yb.stop_on_verification = bool(getattr(args, "stop_on_verification", False))
     try:
         if args.cmd == "status":
             print(json.dumps(yb.status(), ensure_ascii=False, indent=1))
