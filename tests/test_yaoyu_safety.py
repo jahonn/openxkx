@@ -119,3 +119,22 @@ class YaoyuReloginTests(unittest.TestCase):
         bot.room = "客店"
         bot.look_text = "客店 - \n另一座城市的客店。"
         self.assertFalse(bot.leave_yangzhou_inn())
+
+    def test_inn_to_jinyang_uses_square_to_carriage_route(self):
+        g = SequenceGame([])
+        bot = y.YaoyuBot(g, data_dir=tempfile.mkdtemp(), sleep=lambda _: None)
+        bot.room = "客店"
+        bot.look_text = "客店 - "
+        bot.where = lambda: bot.room
+        def leave():
+            bot.room = "中央广场"
+            return True
+        bot.leave_yangzhou_inn = leave
+        calls = []
+        def walk(steps, expect=None):
+            calls.append((steps, expect))
+            raise y.YaoyuError("stop after checking route")
+        bot.walk = walk
+        with self.assertRaises(y.YaoyuError):
+            bot.goto_jinyang_shop()
+        self.assertEqual(calls, [(["s", "s", "w", "w"], "中原马车行")])

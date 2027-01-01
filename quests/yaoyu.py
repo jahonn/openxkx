@@ -644,7 +644,7 @@ class YaoyuBot:
         elif room == "三秦客栈":
             self.walk(SANQIN_TO_CARRIAGE, expect="关中马车行")
         elif self.leave_yangzhou_inn():
-            self.walk(YZ_CARRIAGE_TO_SQUARE, expect="中原马车行")
+            self.walk(YZ_SQUARE_TO_CARRIAGE, expect="中原马车行")
         elif room == "中央广场":
             self.walk(YZ_SQUARE_TO_CARRIAGE, expect="中原马车行")
         if self.room in ("关中马车行", "中原马车行"):
