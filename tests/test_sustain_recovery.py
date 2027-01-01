@@ -308,5 +308,49 @@ class GuardedPracticeTest(unittest.TestCase):
         self.assertEqual(s.shanfang_food.call_count, 2)
 
 
+    def test_supply_skips_hulu_restock_when_carried_drink_suffices(self):
+        bot = Mock()
+        s = sp.Sustain(bot, sleep=lambda _: None)
+        s.room = "kefang_sleep"
+        s.goto = Mock(side_effect=lambda r: setattr(s, "room", r))
+        s.drink_carried = Mock(return_value=True)
+        s.guiquan_drink = Mock()
+        s.shanfang_hulu = Mock()
+        s.hp = Mock(side_effect=[
+            {"food": 200, "water": 113},
+            {"food": 198, "water": 320},
+            {"food": 196, "water": 318},
+        ])
+        with redirect_stdout(io.StringIO()):
+            st = s.supply()
+        self.assertEqual(st["water"], 318)
+        s.drink_carried.assert_called_once()
+        s.guiquan_drink.assert_not_called()
+        s.shanfang_hulu.assert_not_called()
+
+    def test_supply_tops_up_food_if_it_ticks_below_low_during_water_trip(self):
+        bot = Mock()
+        s = sp.Sustain(bot, sleep=lambda _: None)
+        s.room = "kefang_sleep"
+        s.goto = Mock(side_effect=lambda r: setattr(s, "room", r))
+        s.drink_carried = Mock(return_value=False)
+        s.guiquan_drink = Mock(return_value={"food": 122, "water": 320})
+        s.shanfang_hulu = Mock(return_value=1)
+        s.eat_carried = Mock(return_value=False)
+        s.shanfang_food = Mock(return_value={"food": 295, "water": 315})
+        s.hp = Mock(side_effect=[
+            {"food": 126, "water": 113},
+            {"food": 124, "water": 113},
+            {"food": 118, "water": 319},
+            {"food": 118, "water": 319},
+            {"food": 293, "water": 314},
+        ])
+        with redirect_stdout(io.StringIO()):
+            st = s.supply()
+        self.assertEqual(st["food"], 293)
+        self.assertEqual(s.room, "kefang_sleep")
+        s.shanfang_hulu.assert_called_once()
+        s.shanfang_food.assert_called_once()
+
 if __name__ == "__main__":
     unittest.main()

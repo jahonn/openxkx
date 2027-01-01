@@ -640,15 +640,17 @@ class Sustain:
         if need_food and not force:
             self.eat_carried()
             st = self.hp() or st
+        drank_full = False
         if need_water and not force:
-            self.drink_carried()
+            drank_full = bool(self.drink_carried())
             st = self.hp() or st
         if force or st["food"] < FOOD_LOW:
             st = self.shanfang_food() or st
         if force or st["water"] < WATER_LOW:
             st = self.guiquan_drink() or st
-        if need_water:
-            # restock carried drinking water (containers cannot be filled at 龟泉)
+            drank_full = False
+        if need_water and (force or not drank_full):
+            # restock carried drinking water only when carried water ran out (龟泉 cannot fill containers)
             self.shanfang_hulu()
         for attempt in range(SUPPLY_RETRIES + 1):
             if st["food"] >= FOOD_LOW and st["water"] >= WATER_LOW:
@@ -679,6 +681,28 @@ class Sustain:
         if self.room != "kefang_sleep":
             self.goto("kefang_sleep")
         st = self.hp() or st
+        # Handle the other stat ticking below threshold during a supply walk.
+        if not os.path.exists(STOP_PATH):
+            extra = False
+            if st["food"] < FOOD_LOW:
+                extra = True
+                self.eat_carried()
+                st = self.hp() or st
+                if st["food"] < FOOD_LOW:
+                    st = self.shanfang_food() or st
+            if st["water"] < WATER_LOW:
+                extra = True
+                if not self.drink_carried():
+                    st = self.hp() or st
+                    if st["water"] < WATER_LOW:
+                        st = self.guiquan_drink() or st
+                        self.shanfang_hulu()
+                else:
+                    st = self.hp() or st
+            if extra:
+                if self.room != "kefang_sleep":
+                    self.goto("kefang_sleep")
+                st = self.hp() or st
         log("supply done: food=%s water=%s room=%s" % (st["food"], st["water"], self.room))
         return st
 
