@@ -40,3 +40,39 @@ class YaoyuSafetyTests(unittest.TestCase):
         bot.stop_on_verification = True
         bot.send("look")
         self.assertEqual(bot.room, "中央广场")
+
+class SequenceGame:
+    def __init__(self, outputs):
+        self.outputs = list(outputs)
+        self.sent = []
+
+    def send(self, cmd, wait=4.0):
+        self.sent.append(cmd)
+        if self.outputs:
+            return self.outputs.pop(0)
+        return ""
+
+
+class YaoyuSlowMoveTests(unittest.TestCase):
+    def test_repeats_same_direction_after_slow_move(self):
+        g = SequenceGame(["你一脚深一脚浅地沿着京口渡向着西方走去，虽然不快，但离目标越来越近了。",
+                          "西津渡口 - ", "西津渡口 - "])
+        bot = y.YaoyuBot(g, data_dir=tempfile.mkdtemp(), sleep=lambda _: None)
+        bot.linan_route(["w"], "西津渡口")
+        self.assertEqual(g.sent[:2], ["w", "w"])
+        self.assertEqual(bot.room, "西津渡口")
+
+    def test_failed_linan_move_stops_before_next_direction(self):
+        g = SequenceGame(["这个方向没有出路。", "京口渡 - "])
+        bot = y.YaoyuBot(g, data_dir=tempfile.mkdtemp(), sleep=lambda _: None)
+        with self.assertRaisesRegex(y.YaoyuError, "移动未成功"):
+            bot.linan_route(["w", "se"], "祚德庙")
+        self.assertEqual(g.sent, ["w", "look"])
+
+    def test_slow_move_retry_limit(self):
+        msg = "虽然不快，但离目标越来越近了。"
+        g = SequenceGame([msg] * 6)
+        bot = y.YaoyuBot(g, data_dir=tempfile.mkdtemp(), sleep=lambda _: None)
+        with self.assertRaisesRegex(y.YaoyuError, "多次仍未完成"):
+            bot.send("w")
+        self.assertEqual(g.sent, ["w"] * 6)

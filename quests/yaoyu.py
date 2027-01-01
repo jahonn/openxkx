@@ -82,6 +82,12 @@ LINAN_TO_JINGKOU = [
     "n", "n", "n", "n", "n", "n", "walk zhenjiang", "walk yangzhou",
 ]
 
+SLOW_MOVE_COMMANDS = {
+    "n", "s", "e", "w", "ne", "nw", "se", "sw", "nu", "nd", "su", "sd",
+    "eu", "ed", "wu", "wd", "up", "down", "out",
+}
+
+
 class YaoyuError(Exception):
     pass
 
@@ -291,6 +297,17 @@ class YaoyuBot:
             self.sleep(2.0)
             out = self.bot.send(cmd, wait=wait) or ""
             self.check_safety(out)
+        if cmd in SLOW_MOVE_COMMANDS:
+            for _ in range(5):
+                if "虽然不快，但离目标越来越近了" not in strip_ansi(out) or room_name(out):
+                    break
+                self.sleep(1.0)
+                self.sent.append(cmd)
+                self.log(">>> " + cmd + " (移动未完成，重试)")
+                out = self.bot.send(cmd, wait=wait) or ""
+                self.check_safety(out)
+            if "虽然不快，但离目标越来越近了" in strip_ansi(out) and not room_name(out):
+                raise YaoyuError("移动 %s 多次仍未完成" % cmd)
         name = room_name(out)
         if name:
             self.room = name
@@ -422,6 +439,14 @@ class YaoyuBot:
             missing = missing_herbs(parse_inventory(self.send("i", wait=3.0)))
         if not missing:
             return bought
+        if self.where() == "京口渡":
+            self.log("从京口渡继续前往临安府购买药材")
+            item = self.buy_linan_herbs(missing)
+            bought.update(item)
+            still = missing_herbs(parse_inventory(self.send("i", wait=3.0)))
+            if still:
+                raise YaoyuError("仍缺药材: %s" % "、".join(still))
+            return bought
         self.goto_yangzhou_square()
         self.walk(["s", "e"], expect="当铺")
         for herb in list(missing):
@@ -445,8 +470,8 @@ class YaoyuBot:
         self.walk(["w", "n"], expect="中央广场")
         inv = parse_inventory(self.send("i", wait=3.0))
         still = missing_herbs(inv)
-        if "蛇床子" in still:
-            self.log("扬州当铺缺少蛇床子，改去临安府祚德庙购买")
+        if still:
+            self.log("扬州当铺缺少%s，改去临安府祚德庙购买" % "、".join(still))
             item = self.buy_linan_herbs(still)
             bought.update(item)
             inv = parse_inventory(self.send("i", wait=3.0))
@@ -462,10 +487,10 @@ class YaoyuBot:
             self.room = None
             out = self.send(step, wait=15.0 if step.startswith("walk ") else 3.0)
             if not self.room:
+                # 移动回复没有房间信息时立即停止，避免在错误位置继续执行后续路线。
                 self.sleep(1.5)
                 self.where()
-            if not self.room:
-                raise YaoyuError("前往临安或返程时无法确认位置（指令 %s）" % step)
+                raise YaoyuError("江南路线移动未成功（指令 %s，当前 %s）" % (step, self.room))
             if "停了下来" in out and step.startswith("walk ") and not (step == "walk yangzhou" and self.room == "京口渡"):
                 raise YaoyuError("自动行走中断（%s，当前 %s）" % (step, self.room))
 
@@ -503,9 +528,10 @@ class YaoyuBot:
         raise YaoyuError("渡长江失败，未能到达%s（当前 %s）" % (target, self.room))
 
     def buy_linan_herbs(self, missing):
-        self.goto_yangzhou_square()
-        self.linan_route(YZ_SQUARE_TO_YANGZIJIN, "扬子津")
-        self.cross_yangtze(northbound=False)
+        if self.where() != "京口渡":
+            self.goto_yangzhou_square()
+            self.linan_route(YZ_SQUARE_TO_YANGZIJIN, "扬子津")
+            self.cross_yangtze(northbound=False)
         self.linan_route(JINGKOU_TO_LINAN, "祚德庙")
         bought = {}
         for herb in missing:
@@ -514,6 +540,13 @@ class YaoyuBot:
             if item:
                 self.send("buy " + item, wait=3.0)
                 bought[herb] = "linan:" + item
+            elif herb in HERB_ALT:
+                alt, process = HERB_ALT[herb]
+                alt_id = parse_pawn_list(self.send("list " + alt, wait=4.0), alt)
+                if alt_id:
+                    self.send("buy " + alt_id, wait=3.0)
+                    self.send(process, wait=3.0)
+                    bought[herb] = "linan:processed:" + alt_id
         self.linan_route(LINAN_TO_JINGKOU, "京口渡")
         self.cross_yangtze(northbound=True)
         self.linan_route(YANGZIJIN_TO_YZ_SQUARE, "中央广场")
