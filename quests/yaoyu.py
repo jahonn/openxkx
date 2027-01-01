@@ -799,22 +799,31 @@ class YaoyuBot:
             raise YaoyuError("温泉水不足（成功倒入 %d 次）" % pours)
         return {"tub": tub, "added": added, "wine_bags_dropped": dropped, "spring_pours": pours}
 
-    def bathe(self, tub, wait_minutes=3.0):
+    def bathe(self, tub, wait_minutes=8.0):
+        # 药浴可能超过 3 分钟；确认已回到浴室后才穿衣、捡酒袋和核对属性。
         self.send("xizao " + tub, wait=4.0)
-        self.look()
+        out = self.look()
         deadline = time.time() + wait_minutes * 60
-        while time.time() < deadline:
-            self.sleep(15.0)
-            if "正在大木桶里面" not in strip_ansi(self.look()):
+        max_polls = max(1, int(wait_minutes * 60 / 10))
+        polls = 0
+        while True:
+            t = strip_ansi(out)
+            if "正在大木桶里面" not in t and room_name(t) in ("男浴室", "女浴室"):
                 break
-        if "正在大木桶里面" in strip_ansi(self.look()):
-            self.send("out", wait=3.0)
+            if time.time() >= deadline or polls >= max_polls:
+                raise YaoyuError("药浴等待超时，尚未确认离开大木桶；请稍后核对并取回酒袋")
+            self.sleep(10.0)
+            polls += 1
+            out = self.look()
+        self.sleep(3.0)
         self.where()
         self.send("wear all", wait=3.0)
         for _ in range(10):
-            if "牛皮酒袋" not in strip_ansi(self.look()):
+            t = strip_ansi(self.look())
+            if room_name(t) in ("男浴室", "女浴室") and "牛皮酒袋" not in t:
                 break
-            self.send("get jiudai", wait=2.5)
+            if "牛皮酒袋" in t:
+                self.send("get jiudai", wait=2.5)
 
     def verify(self, age):
         note = self.send("note", wait=3.0)
@@ -856,6 +865,11 @@ class YaoyuBot:
         result["steps"].append({"prepare": prep})
         self.bathe(prep["tub"])
         result["after"] = self.verify(st["age"])
+        # 最终奖励会覆盖笔记中的「<年龄>岁时经历药浴」。
+        new_bonus = (result["after"].get("continuous_bonus_noted")
+                     and not st.get("continuous_bonus_noted"))
+        if new_bonus:
+            result["after"]["bathed_this_age"] = True
         result["ok"] = bool(result["after"].get("bathed_this_age"))
         return result
 
