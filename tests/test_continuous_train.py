@@ -89,6 +89,18 @@ class FakeBot:
         if c == "skills":
             return ("│ 读书写字(literate) │新学乍用 │ %.2f/- │\n"
                     "│ 基本轻功(dodge) │不堪一击 │ %.2f/98 │" % (self.literate, self.dodge))
+        if c == "score 存款":
+            gold, rem = divmod(self.bank_money, 10000)
+            silver, coin = divmod(rem, 100)
+            return "\n".join(["┌───存款详情───┐", "│金条：无 │", "│黄金：%d锭 │" % gold,
+                             "│白银：%d两 │" % silver, "│铜板：%d枚 │" % coin, "└───┘"])
+        if c.startswith("qu ") and c.endswith(" coin"):
+            amt = int(c.split()[1])
+            if self.loc != "bank" or self.bank_money < amt:
+                return "你没有存那么多的钱。"
+            self.bank_money -= amt
+            self.money += amt
+            return "你从银号里取出了一些铜板。"
         if c == "score":
             return "神行千里 顾清和(Changfengqz)\n│门派：全真派 护道 │师承：尹志平 │\n│年龄：%s岁 │" % self.age
         if c == "i":

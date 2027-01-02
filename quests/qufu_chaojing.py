@@ -22,6 +22,7 @@ CLI（数据目录默认仓库根目录，可用 OPENXKX_DIR 指定以支持多�
   OPENXKX_DIR=/path python3 -m quests.qufu_chaojing deposit
 """
 import argparse
+import fcntl
 import base64
 import json
 import os
@@ -249,6 +250,7 @@ class ChaojingBot:
         name = room_name(out)
         if name:
             self.room = name
+        # 集成到练功时，外层已逐条检查验证码，并区分抄经工号图片。
         if is_fullme_challenge(out):
             self.solve_fullme()
         return out
@@ -474,6 +476,25 @@ class ChaojingBot:
 
 
 def main(argv=None):
+    """独立抄经与持续练功共用同一角色目录的锁。"""
+    import argparse as _argparse
+    pre = _argparse.ArgumentParser(add_help=False)
+    pre.add_argument("action", nargs="?")
+    known, _ = pre.parse_known_args(argv)
+    if known.action not in ("run", "deposit"):
+        return _main(argv)
+    directory = os.path.realpath(os.environ.get("OPENXKX_DIR") or DATA_DIR)
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, "continuous_train.lock"), "a+") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("该角色已有持续练功或抄经进程，未启动抄经。请先停止现有进程。", file=sys.stderr)
+            return 3
+        return _main(argv)
+
+
+def _main(argv=None):
     ap = argparse.ArgumentParser(description="曲阜石门寺抄经")
     sub = ap.add_subparsers(dest="cmd")
     rp = sub.add_parser("run")

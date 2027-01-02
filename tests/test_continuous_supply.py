@@ -164,7 +164,7 @@ class SupplyTest(unittest.TestCase):
         inv = self.t.ensure_money(450)
         self.assertEqual(inv["money"], 500)
         self.assertEqual([c for c in self.bot.cmds if c.startswith("qu ")],
-                         ["qu 10 silver", "qu 5 silver"])
+                         ["qu 5 silver"])
 
     def test_missing_containers_retry_purchase(self):
         self.bot.water = 50

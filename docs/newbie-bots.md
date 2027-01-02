@@ -88,6 +88,20 @@ OPENXKX_DIR=/path/to/account python3 -m quests.qufu_chaojing run --rounds 1 --no
 OPENXKX_DIR=/path/to/account python3 -m quests.qufu_chaojing deposit
 ```
 
+## 持续练功的自动资金补给 common/funding.py
+
+持续练功现金不足时，通过 score 存款 和背包核对实际余额。钱庄存款不足默认取款额（10 两白银）时，取出剩余白银；必要时取剩余铜板。取款结果不明会停止，避免重复取款。
+
+总资金确实不足时，命令行启动的持续练功默认在同一进程调用 quests/qufu_chaojing.py，完成 3 轮后返回扬州中央广场，再取款继续练功。每次轮数可用 --earn-rounds 调整，--no-auto-earn 可关闭自动赚钱。抄经失败最多尝试 2 轮，具体原因写入 continuous_train.log 和 qufu_chaojing.log。遇到真正的验证码、死亡或战斗会立即停止。
+
+```bash
+OPENXKX_DIR=/path/to/account python3 -m common.continuous_train fund --earn-rounds 3 --stop-age 18 --character <id>
+```
+
+continuous_train 与独立运行的 quests.qufu_chaojing 使用同一角色目录下的 continuous_train.lock，不会同时控制同一角色。
+
+持续练功默认启用长格式 hpbrief 读取食物和饮水，每 15 分钟读取一次完整 hp 更新上限；可用 --no-compact-hp 关闭。简略移动信息无法直接识别时，会用 look 确认，确认到达后记录为成功。
+
 ## 药浴 `quests/yaoyu.py`
 
 14 岁起每岁可在扬州贵妃浴场药浴一次，连续四年后有机会增加先天根骨。流程依据 Wiki「解密：晋阳药铺」和顾清和 14 岁、15 岁实测（2026-12-30 10:31–11:26）：

@@ -22,6 +22,7 @@ if REPO_ROOT not in sys.path:
 
 from common import free_train as ft
 from quests.yaoyu import parse_age
+from common.funding import FundingMixin, strip_job_url
 
 STOP = "continuous_train.stop"
 PID = "continuous_train.pid"
@@ -83,7 +84,7 @@ ALLOWED = re.compile(
     r"^(?:n|s|e|w|up|down|enter|out|look|hp|hpbrief|skills|i|score|mudage|save|"
     r"look (?:jiudai|pot)|climb tree|du shu for [1-9][0-9]?|sleep|"
     r"eat (?:jitui|hu bing)|drop bone|drink(?: (?:jiudai|pot))?|fillall|"
-    r"buy (?:jitui|jiudai)|check|qu [1-9][0-9]? silver|gu yangzhou|qu yangzhou|xia)$"
+    r"buy (?:jitui|jiudai)|check|score 存款|set hpbrief long|qu [1-9][0-9]? silver|qu [1-9][0-9]? coin|gu yangzhou|qu yangzhou|xia)$"
 )
 
 
@@ -288,11 +289,12 @@ def reached_limit(text):
         t))
 
 
-class ContinuousTrainer:
+class ContinuousTrainer(FundingMixin):
     def __init__(self, bot, directory, max_minutes=720, dodge_target=50,
                  literate_target=101, stop_age=16, character=None,
                  initial_mode="auto", buy_count=15, sleep=time.sleep,
-                 clock=time.time, max_stall=8):
+                 clock=time.time, max_stall=8, auto_earn=False, earn_rounds=3,
+                 compact_hp=False):
         self.bot = bot
         self.dir = directory
         self.max_minutes = float(max_minutes)
@@ -329,6 +331,17 @@ class ContinuousTrainer:
         self.pending_supply = False
         self.supply_sleeping = False
         self.supply_slept = False
+        self.auto_earn = auto_earn
+        self.earn_rounds = earn_rounds
+        self.funding = False
+        self.funding_error = ""
+        self.job_url = None
+        self.last_raw = ""
+        self.funding_password_reader = None
+        self.funding_image_fetcher = None
+        self.compact_hp = compact_hp
+        self.compact_enabled = False
+        self.last_full_hp = None
 
     # ---------- 基础控制 ----------
     def log(self, msg):
@@ -389,8 +402,12 @@ class ContinuousTrainer:
             return
         self.event_offset += end + 1
         text = data[:end + 1].decode("utf-8", "replace")
-        self.check_verification(text)
-        self.observe(text)
+        if self.funding:
+            from common.funding import check_funding_text
+            check_funding_text(self, text)
+        else:
+            self.check_verification(text)
+            self.observe(text)
 
     @staticmethod
     def check_verification(text):
@@ -405,6 +422,7 @@ class ContinuousTrainer:
         if self.fainted and not self.recovering:
             raise Halt("fainted")
         out = self.bot.send(cmd, wait=wait) or ""
+        self.last_raw = out
         t = clean(out)
         self.check_verification(out)
         self.observe(t)
@@ -485,11 +503,60 @@ class ContinuousTrainer:
         os.replace(tmp, p)
 
     # ---------- 状态检查 ----------
+    def compact_status(self):
+        """长格式 hpbrief 提供食物和饮水；上限来自最近一次完整 hp。"""
+        if not self.compact_hp:
+            return None
+        now = self.clock()
+        if self.last_full_hp is None or now - self.last_full_hp >= 900:
+            return None
+        if not self.compact_enabled:
+            out = self.send("set hpbrief long", 3)
+            if 'hpbrief' not in out or "long" not in out:
+                self.log("未能启用长格式 hpbrief，继续使用 hp")
+                self.compact_hp = False
+                return None
+            self.compact_enabled = True
+        return self.read_compact_status()
+
+    def read_compact_status(self):
+        for attempt in range(2):
+            hp = self._read_compact_once()
+            if hp is not None:
+                return hp
+            if attempt == 0:
+                self.wait(1)
+        return None
+
+    def _read_compact_once(self):
+        out = self.send("hpbrief", 4)
+        rows = [line.strip() for line in clean(out).splitlines() if line.strip().startswith("#")]
+        if len(rows) >= 3:
+            for i in range(len(rows) - 3, -1, -1):
+                one = re.fullmatch(r"#[^,]+,(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+)", rows[i])
+                two = re.fullmatch(r"#(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+)", rows[i + 1])
+                three = re.fullmatch(r"#(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+)", rows[i + 2])
+                if one and two and three:
+                    hp = dict(self.hp_last)
+                    max_qi, _, qi, max_jing, _, jing = map(int, two.groups())
+                    _, _, food, water, _, _ = map(int, three.groups())
+                    hp.update({"潜能": int(one.group(1)), "气血": qi, "气血上限": max_qi,
+                               "精神": jing, "精神上限": max_jing, "食物": food, "饮水": water})
+                    return hp
+        return None
+
     def get_hp(self):
         out = ""
+        compact = self.compact_status()
         for attempt in range(5):
-            out = self.send("hp", 5)
-            hp = ft.parse_hp(out)
+            if compact is not None:
+                hp = compact
+                compact = None
+            else:
+                out = self.send("hp", 5)
+                hp = ft.parse_hp(out)
+                if all(k in hp for k in ("食物上限", "饮水上限")):
+                    self.last_full_hp = self.clock()
             if all(k in hp for k in ("食物", "饮水", "食物上限", "饮水上限", "潜能")) \
                     and hp["食物上限"] > 0 and hp["饮水上限"] > 0:
                 self.hp_last = hp
@@ -510,6 +577,15 @@ class ContinuousTrainer:
                     raise Halt("fainted")
                 return hp
             if attempt < 4:
+                if self.compact_hp and re.search(r"频繁|刚查看过", out or "") \
+                        and self.last_full_hp is not None:
+                    if not self.compact_enabled:
+                        setup = self.send("set hpbrief long", 3)
+                        self.compact_enabled = "hpbrief" in setup and "long" in setup
+                    if self.compact_enabled:
+                        compact = self.read_compact_status()
+                        if compact is not None:
+                            continue
                 self.retry_transient("hp", out, attempt)
         self.fail("hp_unavailable", "hp", out, 5)
 
@@ -579,11 +655,31 @@ class ContinuousTrainer:
             if k == dest:
                 self.location = dest
                 return
-            detail = self.log_failure("移动 %s -%s-> %s" % (origin, d, dest), out, attempt + 1)
+            # 简略移动信息只显示房间名；已知起点和方向时，唯一房间名可确认到达。
+            title = room_title(out)
+            unique = dest in ("square", "restaurant", "inn", "inn2", "bed", "bank", "tea")
+            if k is None and origin in EDGES and (d, dest) in EDGES[origin] \
+                    and unique and title == ROOM_NAMES[dest] \
+                    and not TRANSIENT_RE.search(out):
+                # 仅接受完全没有描述的简略回复；若有其他描述，仍用 look 核对。
+                lines = clean(out).splitlines()
+                idx = next((i for i in range(len(lines) - 1, -1, -1) if ROOM_TITLE_RE.match(lines[i])), None)
+                following = lines[idx + 1:] if idx is not None else []
+                brief = all(
+                    re.search(r"\([A-Za-z][A-Za-z0-9 _-]*\)", line)
+                    or re.search(r"\(users\)|离开。|走了过来。|进来了。", line)
+                    or line == ">"
+                    for line in following)
+                if brief:
+                    self.location = dest
+                    self.log("移动 %s -%s-> %s 成功（简略房间信息）" % (origin, d, dest))
+                    return
             k, looked = self.look_location(interruptible=interruptible)
             if k == dest:
                 self.location = dest
+                self.log("移动 %s -%s-> %s 成功（look 已确认）" % (origin, d, dest))
                 return
+            detail = self.log_failure("移动 %s -%s-> %s" % (origin, d, dest), out, attempt + 1)
             if k == origin and origin is not None and (
                     TRANSIENT_RE.search(out) or TRANSIENT_RE.search(looked) or not out.strip()):
                 if attempt < 3:
@@ -690,69 +786,6 @@ class ContinuousTrainer:
             self.log("清理空骨头 原有=%d 剩余bone=%d" % (initial, inv.get("bone", 0)))
         return inv
 
-    def ensure_money(self, min_copper, withdraw_silver=10):
-        """随身现款不足时前往扬州钱庄取少量白银。"""
-        inv = self.inv()
-        if inv["money"] >= min_copper:
-            return inv
-        self.log("随身现金不足(%d铜 < %d铜)，前往扬州钱庄取款" % (inv["money"], min_copper))
-        self.go("bank")
-        needed_silver = max(withdraw_silver, (min_copper - inv["money"] + 99) // 100)
-        needed_silver = min(needed_silver, 30)
-        candidates = []
-        for amt in (needed_silver, 5, 2, 1):
-            if amt <= needed_silver and amt not in candidates:
-                candidates.append(amt)
-        last = ""
-        for amt in candidates:
-            for attempt in range(4):
-                if self.location != "bank":
-                    self.go("bank")
-                before = inv["money"]
-                cmd = "qu %d silver" % amt
-                last = self.send(cmd, 4)
-                inv = self.inv()
-                if inv["money"] > before:
-                    self.log("钱庄取款成功 现金=%d铜" % inv["money"])
-                    if inv["money"] >= min_copper:
-                        return inv
-                else:
-                    self.log_failure(cmd, last, attempt + 1)
-
-                if inv["money"] >= min_copper:
-                    return inv
-                if TRANSIENT_RE.search(last):
-                    if attempt < 3:
-                        self.retry_transient(cmd + " 重试", last, attempt)
-                        inv = self.inv()
-                        # 可能是之前的取款结果延迟显示。
-                        if inv["money"] >= min_copper:
-                            return inv
-                        continue
-                    break
-
-                if any(x in last for x in ("没有这么多", "不够", "钱不够", "存款不足", "余额不足")):
-                    break
-
-                # 取款回复不明时只复查背包，不盲目重复取款。
-                if inv["money"] <= before:
-                    self.wait(3)
-                    inv = self.inv()
-                    if inv["money"] >= min_copper:
-                        self.log("钱庄取款成功 现金=%d铜" % inv["money"])
-                        return inv
-                if inv["money"] > before:
-                    break
-                self.fail("no_money", cmd, last, attempt + 1)
-            if inv["money"] >= min_copper:
-                return inv
-            if TRANSIENT_RE.search(last):
-                break
-            if inv["money"] > 0 and "取出" in last:
-                # 已取到一部分，继续使用较小金额补足。
-                continue
-        self.fail("no_money", "钱庄取款，需要%d铜" % min_copper, last)
-
     def purchase_item(self, item, inv):
         """购买前已确认位置；购买结果不明时用背包核对，避免重复扣款。"""
         cmd = "buy " + item
@@ -820,7 +853,12 @@ class ContinuousTrainer:
         desired_money = 30 * self.buy_count + (20 if need_container else 0)
         if inv["money"] < desired_money:
             try:
-                inv = self.ensure_money(desired_money)
+                if self.auto_earn:
+                    # 总资金够买少量食物及一次住宿时使用余款，否则去抄经储备。
+                    threshold = min(desired_money, max(min_needed, 200))
+                    inv = self.ensure_money(desired_money, minimum=threshold)
+                else:
+                    inv = self.ensure_money(desired_money)
             except Halt as e:
                 if e.reason != "no_money":
                     raise
@@ -1487,6 +1525,10 @@ class ContinuousTrainer:
                         self.log("角色疲倦，前往客店里间睡觉：%s" % self.hp_last.get("状态", ""))
                         self.sleep_at_inn()
                         # 重新读取睡眠后的状态，避免沿用睡前的「极度疲倦」而反复付费住宿。
+                        if self.compact_hp:
+                            self.hp_last["状态"] = self.hp_last.get("状态", "").replace("极度疲倦", "").strip("、 ")
+                            if not self.hp_last["状态"]:
+                                self.hp_last["状态"] = "健康"
                         self.get_hp()
                         last_maintenance = -1e9
                         progress_at = self.clock()
@@ -1566,6 +1608,8 @@ class ContinuousTrainer:
                     self.level["climb"] = None
                     self.location = None
                     self.last_age_check = None
+                    self.compact_enabled = False
+                    self.last_full_hp = None
                     last_maintenance = -1e9
         except Halt as e:
             reason, detail = e.reason, e.detail
@@ -1656,7 +1700,7 @@ def require_dir():
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(description="扬州零潜能持续练功")
-    ap.add_argument("action", choices=("run", "start", "stop", "status"))
+    ap.add_argument("action", choices=("run", "start", "stop", "status", "fund"))
     ap.add_argument("--max-minutes", type=float, default=720)
     ap.add_argument("--dodge-target", type=float, default=50)
     ap.add_argument("--literate-target", type=float, default=101)
@@ -1665,6 +1709,9 @@ def main(argv=None):
     ap.add_argument("--character", default=None, help="启动前核对角色英文 ID，并要求保持护道")
     ap.add_argument("--initial-mode", choices=("auto", "read"), default="auto")
     ap.add_argument("--buy-count", type=int, default=15)
+    ap.add_argument("--earn-rounds", type=int, default=3, help="每次自动曲阜抄经的轮数，每轮 100 两白银")
+    ap.add_argument("--no-auto-earn", action="store_true", help="资金不足时停止，不自动去曲阜抄经")
+    ap.add_argument("--no-compact-hp", action="store_true", help="不使用长格式 hpbrief 读取食物和饮水")
     args = ap.parse_args(argv)
     directory = require_dir()
     os.environ["OPENXKX_DIR"] = directory
@@ -1672,6 +1719,8 @@ def main(argv=None):
         ap.error("--max-minutes 必须大于 0 且不超过 1440")
     if not 1 <= args.buy_count <= 30:
         ap.error("--buy-count 必须为 1 到 30")
+    if not 1 <= args.earn_rounds <= 10:
+        ap.error("--earn-rounds 必须为 1 到 10")
 
     if args.action == "status":
         print(json.dumps({"running": is_locked(directory), "pid": read_pid(directory),
@@ -1750,14 +1799,17 @@ def main(argv=None):
                 Bot(auto_reconnect=False), directory, max_minutes=args.max_minutes,
                 dodge_target=args.dodge_target, literate_target=args.literate_target,
                 stop_age=args.stop_age or None, character=args.character,
-                initial_mode=args.initial_mode, buy_count=args.buy_count)
+                initial_mode=args.initial_mode, buy_count=args.buy_count,
+                auto_earn=not args.no_auto_earn, earn_rounds=args.earn_rounds,
+                compact_hp=not args.no_compact_hp)
             signal.signal(signal.SIGTERM, trainer.request_stop)
             signal.signal(signal.SIGINT, trainer.request_stop)
             signal.signal(signal.SIGHUP, trainer.request_stop)
             trainer.save_state("starting")
-            result = trainer.run()
+            result = trainer.fund_run() if args.action == "fund" else trainer.run()
             print(json.dumps(result, ensure_ascii=False), flush=True)
             return 0 if result["reason"] in (
+                "funding_completed",
                 "age_reached", "max_minutes", "signal", "stop_file",
                 "all_targets_reached", "reading_limit", "keyboard") else 2
         finally:
