@@ -50,6 +50,8 @@ DANGER = re.compile(
 VERIFY = re.compile(r"fullme\.pkuxkx\.net/robot\.php|我看你是机器人吧")
 BUSY = re.compile(r"你正忙着呢|你上一个动作还没有完成|你现在正忙|压根快不起来|你的动作还没有完成")
 DONE = re.compile(r"另一番|进一步的理解|采气完毕|采气结束|完成了采气|睁开眼睛|睁开了眼睛|采气完成|收功")
+GATHER_TIMEOUT = 150
+GATHER_RECHECK = 20
 REFUSED = re.compile(r"仅子午|只有子午|不是子午|不懂|不能采气|已经采过|刚刚采|什么？|每天子午|稍有嘈杂|你现在正忙")
 
 
@@ -211,6 +213,9 @@ class FreeCaiqi:
         for attempt in range(max_attempts):
             out = self.bot.send(cmd, wait=5.0, quiet=0.6) or ""
             t = self.inspect(out)
+            captured = getattr(self, "_gather_capture", None)
+            if captured is not None and cmd in ("hp", "skills"):
+                captured.extend(l for l in t.splitlines() if DONE.search(l))
             if any(BUSY.search(l) for l in t.splitlines()) and cmd != "caiqi":
                 self.sleep(busy_sleep)
                 continue
@@ -284,37 +289,72 @@ class FreeCaiqi:
 
     def gather(self, before=None):
         self._last_gather_state = None
+        self._gather_reason = None
+        self._gather_capture = []
+        try:
+            return self._gather(before)
+        finally:
+            self._gather_capture = None
+
+    def _gather(self, before=None):
         out = self.send("caiqi")
         buf = out
         if any(REFUSED.search(l) for l in out.splitlines()):
             self.log("采气被拒绝：" + " | ".join(l for l in out.splitlines() if REFUSED.search(l)))
+            self._gather_reason = "refused"
             return False
-        end = self.clock() + 150
-        seen_unconfirmed_done = False
+        # 他人和自己的完成提示可能完全相同；他人完成不能缩短本次采气的等待时限。
+        started = self.clock()
+        end = started + GATHER_TIMEOUT
+        next_check = started + 80
         while self.clock() < end:
             if any(DONE.search(l) for l in buf.splitlines()):
                 done_msg = " | ".join(l for l in buf.splitlines() if DONE.search(l))
                 if before is not None:
+                    self._gather_capture = []
                     st = self.state()
+                    # 查询 hp/skills 期间也可能收到自身完成提示，保留这些消息。
+                    pending = self._gather_capture
+                    self._gather_capture = []
                     if self._gained(before, st):
                         self._last_gather_state = st
                         self.log("采气完成：" + done_msg)
                         return True
-                    self.log("检测到同房间采气完成提示但自身属性未变化，继续等待自身采气完成")
-                    seen_unconfirmed_done = True
-                    buf = ""
-                    end = min(end, self.clock() + 45)
+                    self.log("检测到采气完成提示但自身属性未变化，继续等待自身采气完成：" + done_msg)
+                    buf = "\n".join(pending)
+                    next_check = min(end, self.clock() + GATHER_RECHECK)
+                    if buf:
+                        continue
                 else:
                     self.log("采气完成：" + done_msg)
                     return True
+            elif before is not None and self.clock() >= next_check:
+                # 底层客户端发指令前可能丢弃异步输出，定期核对自身属性作为兜底。
+                self._gather_capture = []
+                st = self.state()
+                pending = self._gather_capture
+                self._gather_capture = []
+                if self._gained(before, st):
+                    self._last_gather_state = st
+                    detail = " | ".join(pending)
+                    self.log("采气完成：" + (detail or "复查自身属性已增加"))
+                    return True
+                buf += "\n" + "\n".join(pending)
+                next_check = self.clock() + GATHER_RECHECK
+                if pending:
+                    continue
             chunk = self.bot.wait_output(5.0, quiet=2.0) or ""
             t = self.inspect(chunk)
             buf += "\n" + t
             # 采气期间收到停止请求也先等当前动作结束，再返回安全房间。
-        if seen_unconfirmed_done:
-            self.log("等待自身采气变化超时，按已完成处理")
-            return True
-        self.log("等待采气完成超时")
+        if before is not None:
+            st = self.state()
+            self._last_gather_state = st
+            if self._gained(before, st):
+                self.log("采气完成：最终复查自身属性已增加")
+                return True
+        self._gather_reason = "timeout"
+        self.log("等待采气完成超时，未确认自身收益，记为失败")
         return False
 
     def run(self, wait_minutes=0, wait_at_peak=False):
@@ -356,6 +396,8 @@ class FreeCaiqi:
                 self.log("到达时已过子午时辰")
             else:
                 result["ok"] = self.gather(before=before)
+                if not result["ok"]:
+                    result["reason"] = getattr(self, "_gather_reason", None) or "not_completed"
             after = getattr(self, "_last_gather_state", None) or self.state()
             result["after"] = after
             self.log("变化：" + json.dumps({
