@@ -360,8 +360,17 @@ class CombatEngine:
         min_qi_pct: float = 0.90,
         min_neili_pct: float = 0.75,
         max_rounds: int = 16,
+        min_jing_pct: float = 0.0,
     ) -> bool:
-        """Heal wounds, restore qi/jing, and dazuo neili back up in a safe room."""
+        """Heal wounds, restore qi/jing, and dazuo neili back up in a safe room.
+
+        min_jing_pct is measured against max_jing.  The server's wimpy flee
+        triggers when jing/max_jing (not jing/eff_jing) drops to the wimpy
+        ratio (inherit/char/char.c), and 冰魄寒毒 wounds eff_jing while leaving
+        jing == eff_jing, so the old jing < eff_jing check never noticed.
+        2027-01-02 22:14: jing was 136/243 (56%) with wimpy 65, and the next
+        土匪头 round fled on the first heartbeat into 小树林.
+        """
         for _ in range(max_rounds):
             st = self.bot.hpbrief()
             if not st:
@@ -370,7 +379,8 @@ class CombatEngine:
             mq = st.get("max_qi", 0)
             eq = st.get("eff_qi", mq)
             qi = st.get("qi", mq)
-            ej = st.get("eff_jing", st.get("max_jing", 0))
+            mj = st.get("max_jing", 0)
+            ej = st.get("eff_jing", mj)
             jing = st.get("jing", ej)
             mnl = st.get("max_neili", 0)
             nl = st.get("neili", 0)
@@ -388,6 +398,14 @@ class CombatEngine:
             if ej > 0 and jing < ej * 0.85 and nl >= 30:
                 self._send("yun regenerate", wait=2.5, quiet=0.5)
                 continue
+            if min_jing_pct > 0 and mj > 0 and jing < mj * min_jing_pct:
+                if jing < ej * 0.98 and nl >= 30:
+                    self._send("yun regenerate", wait=2.5, quiet=0.5)
+                else:
+                    # eff_jing itself is wounded; regenerate cannot lift jing
+                    # above it.  Wait for natural recovery / poison to wear off.
+                    time.sleep(3.0)
+                continue
             if mnl > 0 and nl < mnl * min_neili_pct:
                 amt = min(qi - 25, max(10, mnl - nl + 30), 150)
                 if amt >= 10:
@@ -401,16 +419,28 @@ class CombatEngine:
                         return False
                     self._send("yun recover", wait=2.5, quiet=0.5)
                     continue
+            jing_ok = (
+                min_jing_pct <= 0
+                or mj <= 0
+                or jing >= mj * min_jing_pct
+            )
             if (
                 qi >= mq * min_qi_pct
                 and eq >= mq * 0.85
                 and (mnl == 0 or nl >= mnl * min_neili_pct)
+                and jing_ok
             ):
                 return True
             time.sleep(1.5)
         st = self.bot.hpbrief() or {}
         mq = st.get("max_qi", 0)
         mnl = st.get("max_neili", 0)
+        mj = st.get("max_jing", 0)
+        if min_jing_pct > 0 and mj > 0 and st.get("jing", mj) < mj * min_jing_pct:
+            self._log(
+                f"combat: jing {st.get('jing')}/{mj} still below {int(min_jing_pct * 100)}% of max_jing; not safe to fight (wimpy flees on low jing)"
+            )
+            return False
         return bool(
             mq > 0
             and st.get("qi", 0) >= mq * 0.75
@@ -575,10 +605,13 @@ class CombatEngine:
             jing = st.get("jing", ej)
             nl = st.get("neili", 0)
 
+            mj = st.get("max_jing", 0)
+            jing_flee_pct = (self.config.wimpy + 5) / 100.0
             if mq > 0 and (
                 qi < mq * self.config.retreat_qi_pct
                 or eq < mq * self.config.retreat_eff_qi_pct
                 or nl < self.config.retreat_neili
+                or (mj > 0 and jing < mj * jing_flee_pct)
             ):
                 if on_retreat:
                     on_retreat()

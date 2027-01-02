@@ -2165,12 +2165,16 @@ class Q:
             self._combat = eng
         return eng
 
+    # wimpy also flees when jing/max_jing <= wimpy (65).  Require a margin above it.
+    XIAKE_MIN_JING_PCT = 0.75
+
     def _recover_for_combat(self, min_qi_pct=0.90, min_neili_pct=0.75, max_rounds=16):
         """Heal wounds, restore qi/jing, and dazuo back up in a safe room."""
         return self._combat_engine().recover(
             min_qi_pct=min_qi_pct,
             min_neili_pct=min_neili_pct,
             max_rounds=max_rounds,
+            min_jing_pct=self.XIAKE_MIN_JING_PCT,
         )
 
     @staticmethod
@@ -2317,13 +2321,23 @@ class Q:
         """
         self._mv_hostile_safe("enter", "山寨", max_attempts=2)
         for _ in range(8):
-            r, ex, _tail = self.look()
+            r, ex, tail = self.look()
             if r is None:
                 r = self.room
+            if r == "太极真意阁":
+                log("forest: knocked out and rescued to 太极真意阁 while leaving 小树林")
+                return False
             if r == "监狱":
                 return False
             if r not in self.FOREST_ROOMS:
                 return True
+            # 2027-01-02 22:15: a forest 土匪 attacked while we wandered the maze;
+            # walking exits kept failing (「把路一挡」) and we were killed.  Fight the
+            # attacker instead of trying to walk away.
+            if "<战斗中>" in (tail or "") or has_hostile_npc(tail or ""):
+                if not self._fight_forest_bandit():
+                    return False
+                continue
             exits = re.findall(r"[a-z]+", ex or "")
             order = [d for d in ("enter",) if d in exits] + [d for d in exits if d != "enter"]
             if not order:
@@ -2343,6 +2357,28 @@ class Q:
                 self.send("kill tu fei", wait=3.0)
         r = self.where()
         return r not in self.FOREST_ROOMS and r != "监狱"
+
+    def _fight_forest_bandit(self, max_seconds=90):
+        """Fight a forest 土匪 that blocks leaving the 小树林 maze."""
+        log("forest: fighting blocking 土匪 instead of walking exits")
+        self.send("kill tu fei", wait=2.0, quiet=0.4)
+        deadline = time.monotonic() + max_seconds
+        while time.monotonic() < deadline:
+            chunk = self.bot.wait_output(2.5, quiet=0.5)
+            if any(k in chunk for k in ("眼前一黑", "太极真意阁", "你死了")):
+                log("forest: knocked out while fighting forest 土匪")
+                return False
+            r, _, tail = self.look()
+            if r == "太极真意阁":
+                return False
+            if "<战斗中>" not in (tail or "") and not has_hostile_npc(tail or ""):
+                return True
+            st = self.bot.hpbrief() or {}
+            mq = st.get("max_qi", 0)
+            if mq and st.get("qi", mq) < mq * 0.35:
+                self.send("yun recover", wait=1.5, quiet=0.3)
+        log("forest: 土匪 fight timed out")
+        return False
 
     def _retreat_from_zhulou(self):
         """Leave 竹楼 -> 山寨 -> 山路(山寨口) safely."""
