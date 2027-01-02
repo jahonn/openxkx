@@ -42,6 +42,7 @@ LOCK_PATH = os.path.join(BASE_DIR, "sustain.lock")
 
 FOOD_LOW = 120
 WATER_LOW = 120
+SUPPLY_TARGET = 240        # once resupply starts, refill beyond the low-water/food trigger
 SUPPLY_RETRIES = 2
 SUPPLY_RETRY_WAIT = 120     # seconds to wait in 客房 if 膳房 is temporarily empty
 POT_MIN_LEARN = 30          # below this, do not try to learn
@@ -637,6 +638,14 @@ class Sustain:
         if not need_food and not need_water:
             return st
         log("supply needed: food=%s water=%s force=%s" % (st["food"], st["water"], force))
+        # A small amount of carried food/water may only lift the value just above
+        # the trigger. Finish the resupply using the safe refill locations.
+        food_goal = SUPPLY_TARGET if need_food else FOOD_LOW
+        water_goal = SUPPLY_TARGET if need_water else WATER_LOW
+
+        def complete():
+            return st["food"] >= food_goal and st["water"] >= water_goal
+
         if need_food and not force:
             self.eat_carried()
             st = self.hp() or st
@@ -644,22 +653,25 @@ class Sustain:
         if need_water and not force:
             drank_full = bool(self.drink_carried())
             st = self.hp() or st
-        if force or st["food"] < FOOD_LOW:
+        if force or st["food"] < food_goal:
             st = self.shanfang_food() or st
-        if force or st["water"] < WATER_LOW:
+        if force or st["water"] < water_goal:
             st = self.guiquan_drink() or st
             drank_full = False
         if need_water and (force or not drank_full):
             # restock carried drinking water only when carried water ran out (龟泉 cannot fill containers)
-            self.shanfang_hulu()
+            got = self.shanfang_hulu()
+            if got and st["water"] < water_goal and not os.path.exists(STOP_PATH):
+                drank_full = bool(self.drink_carried())
+                st = self.hp() or st
         for attempt in range(SUPPLY_RETRIES + 1):
-            if st["food"] >= FOOD_LOW and st["water"] >= WATER_LOW:
+            if complete():
                 break
-            if self.fullme_fn is not None:
+            if self.fullme_fn is not None and (st["food"] < FOOD_LOW or st["water"] < WATER_LOW):
                 try:
                     if self.fullme_fn():
                         st = self.hp() or st
-                        if st["food"] >= FOOD_LOW and st["water"] >= WATER_LOW:
+                        if complete():
                             log("supply recovered via fullme: food=%s water=%s" % (st["food"], st["water"]))
                             break
                 except Exception as e:
@@ -673,9 +685,9 @@ class Sustain:
             self.sleep(SUPPLY_RETRY_WAIT)
             if os.path.exists(STOP_PATH):
                 break
-            if st["food"] < FOOD_LOW:
+            if st["food"] < food_goal:
                 st = self.shanfang_food() or st
-            if st["water"] < WATER_LOW:
+            if st["water"] < water_goal:
                 st = self.guiquan_drink() or st
                 self.shanfang_hulu()
         if self.room != "kefang_sleep":
@@ -688,23 +700,22 @@ class Sustain:
                 extra = True
                 self.eat_carried()
                 st = self.hp() or st
-                if st["food"] < FOOD_LOW:
+                if st["food"] < SUPPLY_TARGET:
                     st = self.shanfang_food() or st
             if st["water"] < WATER_LOW:
                 extra = True
-                if not self.drink_carried():
-                    st = self.hp() or st
-                    if st["water"] < WATER_LOW:
-                        st = self.guiquan_drink() or st
-                        self.shanfang_hulu()
-                else:
-                    st = self.hp() or st
+                self.drink_carried()
+                st = self.hp() or st
+                if st["water"] < SUPPLY_TARGET:
+                    st = self.guiquan_drink() or st
+                    self.shanfang_hulu()
             if extra:
                 if self.room != "kefang_sleep":
                     self.goto("kefang_sleep")
                 st = self.hp() or st
         log("supply done: food=%s water=%s room=%s" % (st["food"], st["water"], self.room))
         return st
+
 
     # ---- sleeping
     def do_sleep(self):
@@ -763,6 +774,9 @@ class Sustain:
 
     # ---- learning
     def learn_cuff(self, st):
+        if self.guarded:
+            log("learn cuff disabled: automatic potential spending is not allowed")
+            return "none"
         pot = st.get("pot") if st else None
         if pot is None or pot < POT_MIN_LEARN:
             return "none"
@@ -883,6 +897,9 @@ class Sustain:
 
     def learn_sword(self, st):
         """Raise 基本剑法 from 谷虚道长 when 太极剑法 needs a higher basic sword."""
+        if self.guarded:
+            log("learn sword disabled: automatic potential spending is not allowed")
+            return "none"
         pot = st.get("pot") if st else None
         if pot is None or pot < POT_MIN_LEARN:
             return "none"
@@ -1194,6 +1211,12 @@ class Sustain:
         if pot is None or pot < POT_MIN_LEARN:
             log("both blocked; potential=%s insufficient; safe idle with supplies" % pot)
             self.idle_until = self.clock() + IDLE_RECHECK
+            self.wield()
+            return
+        if self.guarded:
+            log("both blocked; safe idle without spending potential (pot=%s)" % pot)
+            self.idle_until = self.clock() + IDLE_RECHECK
+            self.cap_recheck = True
             self.wield()
             return
         log("both blocked; potential=%s -> learn 基本拳法" % pot)
