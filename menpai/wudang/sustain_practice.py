@@ -1030,7 +1030,8 @@ class Sustain:
         hp_before = self.hp() or {}
         before = hp_before.get("max_jingli")
         cap_texts = (
-            "精力修为似乎已经达到了瓶颈", "精力上限已经达到", "不能再增加",
+            "精力修为似乎已经达到了瓶颈", "精力修为已经达到了瓶颈",
+            "精力上限已经达到", "不能再增加",
             "受限于天资", "受制于经验", "已经达到上限",
         )
         batches = TUNA_BATCHES
@@ -1053,9 +1054,10 @@ class Sustain:
                 self.send("yun recover", wait=1.5, quiet=0.3)
                 self.send("yun regenerate", wait=1.5, quiet=0.3)
             out = self.send("tuna 100", wait=10.0, quiet=1.2)
-            if "开始吐纳炼精" in out and not any(k in out for k in ("吐纳完毕", "睁开双眼", "精力上限增加")):
+            done_texts = ("吐纳完毕", "睁开双眼", "精力上限增加") + cap_texts
+            if "开始吐纳炼精" in out and not any(k in out for k in done_texts):
                 end = self.clock() + 20
-                while not any(k in out for k in ("吐纳完毕", "睁开双眼", "精力上限增加")) and self.clock() < end:
+                while not any(k in out for k in done_texts) and self.clock() < end:
                     self.sleep(1.5)
                     chunk = self.bot.pull() if hasattr(self.bot, "pull") else ""
                     if chunk:

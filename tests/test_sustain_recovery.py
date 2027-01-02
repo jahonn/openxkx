@@ -144,6 +144,34 @@ class GuardedPracticeTest(unittest.TestCase):
             outcome = s.tuna_jingli()
         self.assertEqual(outcome, "progress")
 
+    def test_tuna_jingli_stops_on_bottleneck(self):
+        for message in ("你的精力修为已经达到了瓶颈。", "你的精力修为似乎已经达到了瓶颈。"):
+            for delayed in (False, True):
+                with self.subTest(message=message, delayed=delayed):
+                    s = self.make()
+                    s.hp = Mock(return_value={"food": 250, "water": 250, "pot": 477, "max_jingli": 1715})
+                    replies = [
+                        "你现在气力充沛。\n> ",
+                        "你现在精力充沛。\n> ",
+                    ]
+                    if delayed:
+                        replies.append("你盘膝坐下，开始吐纳炼精。\n> ")
+                        s.bot.pull = Mock(return_value=message + "\n")
+                    else:
+                        # The bottleneck notice alone must terminate the wait.
+                        replies.append("你盘膝坐下，开始吐纳炼精。\n" + message + "\n> ")
+                    s.send = Mock(side_effect=replies)
+                    s.sleep = Mock()
+                    with patch.object(sp.os.path, "exists", return_value=False), redirect_stdout(io.StringIO()):
+                        outcome = s.tuna_jingli()
+                    self.assertEqual(outcome, "capped")
+                    commands = [c.args[0] for c in s.send.call_args_list]
+                    self.assertEqual(commands, ["yun recover", "yun regenerate", "tuna 100"])
+                    if delayed:
+                        s.bot.pull.assert_called_once()
+                    else:
+                        s.sleep.assert_not_called()
+
     def test_study_sword_book_recognizes_exp_cap(self):
         s = self.make()
         s.skills = Mock(return_value={"sword": 86.0})
